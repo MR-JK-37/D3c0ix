@@ -1,11 +1,12 @@
-"""P1 API routes: phishing link submission, hash-first lookup, per-file consent APK upload, and WS screencast."""
+"""P1 API routes: phishing link submission, SampleRow hash lookup, consent APK upload, jobs, and WS screencast."""
 
 import asyncio
 import hashlib
 import os
+import time
 import uuid
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 from urllib.parse import urlparse
 
 from fastapi import (
@@ -19,13 +20,14 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from analysis.static.apk_analyzer import MAX_APK_BYTES
 from decoy.phishing_browser.service import PhishingBrowserService
 from server.database import get_session_factory
 from server.ingest.stream import EventStream
-from server.models import EventRow
+from server.models import AnalysisJobRow, SampleRow, SessionRow
 from shared.events import Event
 
 
@@ -51,16 +53,36 @@ class LinkSubmitResponse(BaseModel):
 class HashLookupResponse(BaseModel):
     sha256: str
     known: bool
-    event_count: int
-    latest_session_id: str | None = None
+    sample_id: str | None = None
+    latest_job_id: str | None = None
+    latest_status: str | None = None
+    static_result: dict[str, Any] = Field(default_factory=dict)
+    dynamic_result: dict[str, Any] = Field(default_factory=dict)
 
 
 class ApkUploadResponse(BaseModel):
+    sample_id: str
+    job_id: str
     session_id: str
     sha256: str
     filename: str
     size_bytes: int
     status: str
+    duplicate: bool = False
+
+
+class JobStatusResponse(BaseModel):
+    job_id: str
+    sample_id: str
+    sha256: str
+    session_id: str
+    job_type: str
+    status: str
+    error_detail: str = ""
+    static_result: dict[str, Any] = Field(default_factory=dict)
+    dynamic_result: dict[str, Any] = Field(default_factory=dict)
+    created_ts_ns: int
+    updated_ts_ns: int
 
 
 class PhishingFrameHub:
@@ -97,15 +119,15 @@ class PhishingFrameHub:
 
 def create_p1_router(
     *,
-    get_db_dep,
-    stream_factory=None,
+    get_db_dep: Any,
+    stream_factory: Any = None,
     phishing_service: PhishingBrowserService | None = None,
     frame_hub: PhishingFrameHub | None = None,
     quarantine_dir: Path | None = None,
 ) -> APIRouter:
     router = APIRouter(tags=["p1"])
     hub = frame_hub or PhishingFrameHub()
-    q_dir = quarantine_dir or Path(os.environ.get("D3C0IX_QUARANTINE_DIR", "/tmp/decoix-quarantine"))
+    q_dir = quarantine_dir or Path(os.environ.get("D3C0IX_QUARANTINE_DIR", "./data/quarantine"))
 
     def _get_stream() -> EventStream:
         return stream_factory() if stream_factory is not None else EventStream()
@@ -116,26 +138,29 @@ def create_p1_router(
         db: Annotated[AsyncSession, Depends(get_db_dep)],
     ) -> HashLookupResponse:
         normalized = sha256.strip().lower()
-        count = (
+        sample = (
+            await db.execute(select(SampleRow).where(SampleRow.sha256 == normalized))
+        ).scalar_one_or_none()
+        if sample is None:
+            return HashLookupResponse(sha256=normalized, known=False)
+
+        latest_job = (
             await db.execute(
-                select(func.count()).select_from(EventRow).where(EventRow.payload_hash == normalized)
+                select(AnalysisJobRow)
+                .where(AnalysisJobRow.sample_id == sample.sample_id)
+                .order_by(AnalysisJobRow.created_ts_ns.desc())
+                .limit(1)
             )
-        ).scalar_one()
-        latest_sid = None
-        if count > 0:
-            latest_sid = (
-                await db.execute(
-                    select(EventRow.session_id)
-                    .where(EventRow.payload_hash == normalized)
-                    .order_by(EventRow.ts_ns.desc())
-                    .limit(1)
-                )
-            ).scalar_one_or_none()
+        ).scalar_one_or_none()
+
         return HashLookupResponse(
             sha256=normalized,
-            known=count > 0,
-            event_count=int(count),
-            latest_session_id=latest_sid,
+            known=True,
+            sample_id=sample.sample_id,
+            latest_job_id=latest_job.job_id if latest_job else None,
+            latest_status=latest_job.status if latest_job else None,
+            static_result=sample.static_result or {},
+            dynamic_result=sample.dynamic_result or {},
         )
 
     @router.post("/links/submit", response_model=LinkSubmitResponse)
@@ -182,6 +207,7 @@ def create_p1_router(
     async def upload_apk(
         consent_granted: Annotated[bool, Form(...)],
         file: Annotated[UploadFile, File(...)],
+        db: Annotated[AsyncSession, Depends(get_db_dep)],
         source: Annotated[str, Form()] = "android-guard",
     ) -> ApkUploadResponse:
         if not consent_granted:
@@ -190,40 +216,143 @@ def create_p1_router(
                 detail="Per-file upload consent is required before uploading an APK",
             )
 
-        content = await file.read()
+        content = await file.read(MAX_APK_BYTES + 1)
         if not content:
             raise HTTPException(status_code=400, detail="Empty APK upload")
+        if len(content) > MAX_APK_BYTES:
+            raise HTTPException(status_code=413, detail="APK exceeds maximum allowed size")
+        if not content.startswith(b"PK\x03\x04"):
+            raise HTTPException(status_code=400, detail="Invalid APK: missing ZIP header")
 
         sha256 = hashlib.sha256(content).hexdigest()
-        session_id = str(uuid.uuid4())
         safe_name = Path(file.filename or f"{sha256}.apk").name
+        now_ns = time.time_ns()
+
+        existing_sample = (
+            await db.execute(select(SampleRow).where(SampleRow.sha256 == sha256))
+        ).scalar_one_or_none()
+        if existing_sample is not None:
+            existing_job = (
+                await db.execute(
+                    select(AnalysisJobRow)
+                    .where(AnalysisJobRow.sample_id == existing_sample.sample_id)
+                    .order_by(AnalysisJobRow.created_ts_ns.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            return ApkUploadResponse(
+                sample_id=existing_sample.sample_id,
+                job_id=existing_job.job_id if existing_job else str(uuid.uuid4()),
+                session_id=existing_job.session_id if existing_job else str(uuid.uuid4()),
+                sha256=sha256,
+                filename=existing_sample.filename,
+                size_bytes=existing_sample.size_bytes,
+                status=existing_job.status if existing_job else "completed",
+                duplicate=True,
+            )
+
         q_dir.mkdir(parents=True, exist_ok=True)
         dest = q_dir / f"{sha256}.apk"
         dest.write_bytes(content)
 
+        sample_id = str(uuid.uuid4())
+        job_id = str(uuid.uuid4())
+        session_id = str(uuid.uuid4())
+
+        db.add(
+            SampleRow(
+                sample_id=sample_id,
+                sha256=sha256,
+                size_bytes=len(content),
+                filename=safe_name,
+                source=source,
+                consent_granted=True,
+                consent_ts_ns=now_ns,
+                storage_ref=str(dest),
+                static_result={},
+                dynamic_result={},
+                created_ts_ns=now_ns,
+                updated_ts_ns=now_ns,
+            )
+        )
+        db.add(
+            SessionRow(
+                session_id=session_id,
+                source=source,
+                first_seen_ts_ns=now_ns,
+                last_seen_ts_ns=now_ns,
+                service_set=["apk_quarantine"],
+                event_count=1,
+                status="open",
+            )
+        )
+        db.add(
+            AnalysisJobRow(
+                job_id=job_id,
+                sample_id=sample_id,
+                sha256=sha256,
+                session_id=session_id,
+                job_type="apk_full",
+                status="queued",
+                created_ts_ns=now_ns,
+                updated_ts_ns=now_ns,
+            )
+        )
+        await db.commit()
+
         stream = _get_stream()
         try:
-            await stream.publish_event(
-                Event.from_raw_payload(
-                    session_id=session_id,
-                    source=source,
-                    service="apk_quarantine",
-                    action="apk_uploaded_with_consent",
-                    target=safe_name,
-                    raw_payload=f"sha256={sha256} size={len(content)}",
-                    labels={"consent_granted": "true", "sha256": sha256},
-                )
+            ev = Event.from_raw_payload(
+                session_id=session_id,
+                source=source,
+                service="apk_quarantine",
+                action="apk_uploaded_with_consent",
+                target=safe_name,
+                raw_payload=f"sample_id={sample_id} job_id={job_id} size={len(content)}",
+                labels={"consent_granted": "true", "sha256": sha256, "job_id": job_id},
             )
+            ev.payload_hash = sha256
+            await stream.publish_event(ev)
         finally:
             if stream_factory is None:
                 await stream.close()
 
         return ApkUploadResponse(
+            sample_id=sample_id,
+            job_id=job_id,
             session_id=session_id,
             sha256=sha256,
             filename=safe_name,
             size_bytes=len(content),
-            status="queued_for_analysis",
+            status="queued",
+            duplicate=False,
+        )
+
+    @router.get("/jobs/{job_id}", response_model=JobStatusResponse)
+    async def get_job_status(
+        job_id: str,
+        db: Annotated[AsyncSession, Depends(get_db_dep)],
+    ) -> JobStatusResponse:
+        job = (
+            await db.execute(select(AnalysisJobRow).where(AnalysisJobRow.job_id == job_id))
+        ).scalar_one_or_none()
+        if job is None:
+            raise HTTPException(status_code=404, detail="Analysis job not found")
+        sample = (
+            await db.execute(select(SampleRow).where(SampleRow.sample_id == job.sample_id))
+        ).scalar_one_or_none()
+        return JobStatusResponse(
+            job_id=job.job_id,
+            sample_id=job.sample_id,
+            sha256=job.sha256,
+            session_id=job.session_id,
+            job_type=job.job_type,
+            status=job.status,
+            error_detail=job.error_detail,
+            static_result=sample.static_result if sample else {},
+            dynamic_result=sample.dynamic_result if sample else {},
+            created_ts_ns=job.created_ts_ns,
+            updated_ts_ns=job.updated_ts_ns,
         )
 
     @router.websocket("/ws/phishing/{session_id}")
@@ -243,6 +372,7 @@ def create_p1_router(
 __all__ = [
     "ApkUploadResponse",
     "HashLookupResponse",
+    "JobStatusResponse",
     "LinkSubmitRequest",
     "LinkSubmitResponse",
     "PhishingFrameHub",

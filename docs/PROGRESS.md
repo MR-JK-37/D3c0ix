@@ -1176,3 +1176,15 @@ and closed immediately with zero bytes of response payload (confirmed by
   - `NO_PROXY=127.0.0.1,localhost .venv/bin/python -m pytest tests/ -q` -> `77 passed, 3 warnings in 20.27s`
   - `NO_PROXY=127.0.0.1,localhost .venv/bin/python -m evaluation.harness --scenario smoke` -> `detection_rate=1.000 false_positive_rate=0.000 capture_completeness=1.000 throughput=40.55 events/sec`
 - **Next**: Checkpoint 2 (Android backend profiles, Room persistence, explicit per-file consent, validated guided uninstall, Network Security Config) + Checkpoint 3 (durable `samples` & `analysis_jobs` workflow).
+
+
+## Checkpoint 3 — Durable APK Ingestion, Sample Registry & Analysis Jobs
+
+- **Status**: `TESTED`
+- **Files changed**: `server/models.py` (`SampleRow`, `AnalysisJobRow`), `migrations/versions/1b1b0859a5ad_add_samples_and_analysis_jobs_tables.py`, `analysis/static/apk_analyzer.py` (ZIP-bomb, entry-count, path-traversal, and malformed-archive guards), `server/api/p1_routes.py` (`SampleRow`-backed `/hashes/{sha256}`, idempotent consent-gated `/apks/upload` creating durable `AnalysisJobRow`, `GET /jobs/{job_id}`), `server/worker.py` (`process_pending_jobs`), `tests/test_p1_api.py`.
+- **Verified commands**:
+  - `.venv/bin/alembic upgrade head` -> `1b1b0859a5ad` applied
+  - `.venv/bin/ruff check server/ analysis/ tests/` -> `All checks passed!`
+  - `.venv/bin/mypy shared server decoy analysis ml evaluation` -> `Success: no issues found in 67 source files`
+  - `NO_PROXY=127.0.0.1,localhost .venv/bin/python -m pytest tests/test_p1_api.py tests/test_worker.py tests/test_p2.py -v` -> `8 passed in 7.63s`
+- **Next**: Checkpoint 4 (Isolated URL browser worker with SSRF/private-IP/metadata blocking and offline vs controlled egress modes) & Checkpoint 2 (Android Room persistence, backend profiles, Connection Diagnostics, explicit consent modal, Network Security Config).

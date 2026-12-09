@@ -103,3 +103,39 @@ class CampaignRow(Base):
     last_seen_ts_ns: Mapped[int] = mapped_column(BigInteger, nullable=False)
     pattern_summary: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     novelty_flag: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+class SampleRow(Base):
+    """Durable registry of consented APK samples keyed by unique SHA-256."""
+
+    __tablename__ = "samples"
+
+    sample_id: Mapped[str] = mapped_column(String, primary_key=True)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    filename: Mapped[str] = mapped_column(Text, nullable=False)
+    source: Mapped[str] = mapped_column(Text, nullable=False)
+    consent_granted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    consent_ts_ns: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    storage_ref: Mapped[str] = mapped_column(Text, nullable=False)
+    static_result: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    dynamic_result: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    created_ts_ns: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    updated_ts_ns: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class AnalysisJobRow(Base):
+    """Durable async analysis job tracking static & dynamic APK execution."""
+
+    __tablename__ = "analysis_jobs"
+
+    job_id: Mapped[str] = mapped_column(String, primary_key=True)
+    sample_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    session_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    job_type: Mapped[str] = mapped_column(Text, nullable=False, default="apk_full")
+    status: Mapped[str] = mapped_column(Text, nullable=False, default="queued", index=True)
+    error_detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_ts_ns: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    updated_ts_ns: Mapped[int] = mapped_column(BigInteger, nullable=False)

@@ -30,6 +30,12 @@ DANGEROUS_PERMISSIONS = {
 }
 
 
+MAX_APK_BYTES = 50 * 1024 * 1024
+MAX_ZIP_ENTRIES = 5000
+MAX_UNCOMPRESSED_BYTES = 150 * 1024 * 1024
+MAX_SINGLE_ENTRY_BYTES = 32 * 1024 * 1024
+
+
 class StaticApkReport(BaseModel):
     sha256: str
     size_bytes: int
@@ -51,6 +57,7 @@ class StaticApkReport(BaseModel):
     packer_suspected: bool = False
     dex_string_count: int = 0
     indicators: list[str] = Field(default_factory=list)
+    parser_errors: list[str] = Field(default_factory=list)
 
 
 def _shannon_entropy(data: bytes) -> float:
@@ -162,30 +169,62 @@ def parse_dex_strings(data: bytes, max_strings: int = 25000) -> list[str]:
 def analyze_apk_bytes(apk_bytes: bytes) -> StaticApkReport:
     """Run the full in-house static analysis pipeline over raw APK bytes."""
     sha256 = hashlib.sha256(apk_bytes).hexdigest()
+    parser_errors: list[str] = []
+    if len(apk_bytes) > MAX_APK_BYTES:
+        return StaticApkReport(
+            sha256=sha256,
+            size_bytes=len(apk_bytes),
+            parser_errors=[f"APK exceeds max size ({len(apk_bytes)} > {MAX_APK_BYTES})"],
+        )
+
     axml_strings: list[str] = []
     dex_strings: list[str] = []
     certs_sha256: list[str] = []
     embedded_payloads: list[str] = []
     has_dex = False
     high_entropy_native = False
+    total_uncompressed = 0
 
-    with zipfile.ZipFile(io.BytesIO(apk_bytes), "r") as zf:
-        for info in zf.infolist():
-            name = info.filename
-            data = zf.read(name)
-            if name == "AndroidManifest.xml":
-                axml_strings = parse_axml_strings(data)
-            elif name.startswith("classes") and name.endswith(".dex"):
-                has_dex = True
-                dex_strings.extend(parse_dex_strings(data))
-            elif name.startswith("META-INF/") and name.upper().endswith((".RSA", ".DSA", ".EC")):
-                certs_sha256.append(hashlib.sha256(data).hexdigest())
-            elif name.startswith(("assets/", "res/raw/")) and name.endswith(
-                (".apk", ".dex", ".jar", ".so", ".bin")
-            ):
-                embedded_payloads.append(name)
-            if name.endswith(".so") and _shannon_entropy(data) > 7.4:
-                high_entropy_native = True
+    try:
+        with zipfile.ZipFile(io.BytesIO(apk_bytes), "r") as zf:
+            infos = zf.infolist()
+            if len(infos) > MAX_ZIP_ENTRIES:
+                parser_errors.append(f"ZIP entry count exceeds limit ({len(infos)} > {MAX_ZIP_ENTRIES})")
+                infos = infos[:MAX_ZIP_ENTRIES]
+
+            for info in infos:
+                name = info.filename
+                if name.startswith("/") or ".." in Path(name).parts:
+                    parser_errors.append(f"Rejected path-traversal ZIP entry: {name}")
+                    continue
+                if info.file_size > MAX_SINGLE_ENTRY_BYTES:
+                    parser_errors.append(f"Skipped oversized ZIP entry {name} ({info.file_size} bytes)")
+                    continue
+                total_uncompressed += info.file_size
+                if total_uncompressed > MAX_UNCOMPRESSED_BYTES:
+                    parser_errors.append("ZIP bomb guard triggered: uncompressed size limit exceeded")
+                    break
+                data = zf.read(name)
+                if name == "AndroidManifest.xml":
+                    axml_strings = parse_axml_strings(data)
+                    if not axml_strings:
+                        parser_errors.append("Malformed or empty AndroidManifest.xml AXML")
+                elif name.startswith("classes") and name.endswith(".dex"):
+                    has_dex = True
+                    parsed_dex = parse_dex_strings(data)
+                    if not parsed_dex:
+                        parser_errors.append(f"Malformed or empty DEX: {name}")
+                    dex_strings.extend(parsed_dex)
+                elif name.startswith("META-INF/") and name.upper().endswith((".RSA", ".DSA", ".EC")):
+                    certs_sha256.append(hashlib.sha256(data).hexdigest())
+                elif name.startswith(("assets/", "res/raw/")) and name.endswith(
+                    (".apk", ".dex", ".jar", ".so", ".bin")
+                ):
+                    embedded_payloads.append(name)
+                if name.endswith(".so") and _shannon_entropy(data) > 7.4:
+                    high_entropy_native = True
+    except (zipfile.BadZipFile, OSError, EOFError, ValueError) as exc:
+        parser_errors.append(f"Invalid APK/ZIP archive: {exc}")
 
     permissions = sorted({s for s in axml_strings if s.startswith("android.permission.")})
     dangerous = [p for p in permissions if p in DANGEROUS_PERMISSIONS]
@@ -267,6 +306,7 @@ def analyze_apk_bytes(apk_bytes: bytes) -> StaticApkReport:
         packer_suspected=packer_suspected,
         dex_string_count=len(dex_strings),
         indicators=indicators,
+        parser_errors=parser_errors,
     )
 
 

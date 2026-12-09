@@ -17,6 +17,16 @@ from server.ingest.stream import EVENTS_STREAM, EventStream
 
 @pytest.mark.asyncio
 async def test_p1_hash_lookup_and_consent_apk_upload(db_session_factory, redis_client, tmp_path):
+    from sqlalchemy import text
+
+    from server.worker import process_pending_jobs
+
+    async with db_session_factory() as db:
+        await db.execute(
+            text("TRUNCATE TABLE samples, analysis_jobs, classifications, risk_scores RESTART IDENTITY CASCADE")
+        )
+        await db.commit()
+
     stream = EventStream(redis_client)
     app = create_api_app(
         session_factory=db_session_factory,
@@ -41,7 +51,15 @@ async def test_p1_hash_lookup_and_consent_apk_upload(db_session_factory, redis_c
         )
         assert no_consent.status_code == 403
 
-        # Consent=true succeeds and emits Event to Redis Stream
+        # Non-ZIP bytes must be rejected with 400
+        bad_zip = await client.post(
+            "/apks/upload",
+            data={"consent_granted": "true", "source": "android-test"},
+            files={"file": ("not_an_apk.apk", b"NOTAZIP", "application/vnd.android.package-archive")},
+        )
+        assert bad_zip.status_code == 400
+
+        # Consent=true succeeds, creates durable SampleRow + AnalysisJobRow(status="queued")
         with_consent = await client.post(
             "/apks/upload",
             data={"consent_granted": "true", "source": "android-test"},
@@ -50,8 +68,34 @@ async def test_p1_hash_lookup_and_consent_apk_upload(db_session_factory, redis_c
         assert with_consent.status_code == 200
         body = with_consent.json()
         assert body["sha256"] == expected_sha
-        assert body["status"] == "queued_for_analysis"
+        assert body["status"] == "queued"
+        assert body["duplicate"] is False
         assert (tmp_path / f"{expected_sha}.apk").read_bytes() == apk_bytes
+
+        # Duplicate upload is idempotent
+        dup = await client.post(
+            "/apks/upload",
+            data={"consent_granted": "true", "source": "android-test"},
+            files={"file": ("sample.apk", apk_bytes, "application/vnd.android.package-archive")},
+        )
+        assert dup.status_code == 200
+        assert dup.json()["duplicate"] is True
+        assert dup.json()["job_id"] == body["job_id"]
+
+        # Worker processes queued job -> completed
+        processed = await process_pending_jobs(db_session_factory, quarantine_dir=tmp_path)
+        assert processed == 1
+
+        # Hash lookup now returns known=True with completed job
+        h_after = await client.get(f"/hashes/{expected_sha}")
+        assert h_after.status_code == 200
+        assert h_after.json()["known"] is True
+        assert h_after.json()["latest_status"] == "completed"
+
+        job_resp = await client.get(f"/jobs/{body['job_id']}")
+        assert job_resp.status_code == 200
+        assert job_resp.json()["status"] == "completed"
+        assert job_resp.json()["static_result"]["sha256"] == expected_sha
 
     entries = await redis_client.xrange(EVENTS_STREAM, "-", "+")
     assert len(entries) >= 1
