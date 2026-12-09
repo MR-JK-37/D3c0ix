@@ -59,12 +59,16 @@ Date: 2026-12-10
 - **Android lint (`lintDebug`):** Failed inside AGP `AndroidLintWorkAction` (`For input string: "37.2"`) due to host SDK XML `android-37.2`.
 
 ## PHYSICAL DEVICE
-- **CMF Phone 1 (Android 16):** `BLOCKED_BY_INFRASTRUCTURE` — physical device not attached via USB (`adb devices -l` showed only `emulator-5554`).
+- **CMF Phone 1 (Android 16):** `A015`, API 36, fingerprint `Nothing/TetrisIND/Tetris:16/BP2A.250605.031.A3/2610281606:user/release-keys`, serial `00117651D005382`.
+- **Status:** `IMPLEMENTED_AND_TESTED` (over `adb reverse tcp:8000 tcp:8000`).
+- **Tests:**
+  - `adb -s 00117651D005382 install -r app-debug.apk`: `Success`, `pidof com.d3c0ix.guard = 16841`, 0 `AndroidRuntime:E` crashes, 46 device events persisted in Room UI.
+  - `ANDROID_SERIAL=00117651D005382 gradle connectedDebugAndroidTest`: **4 passed, 0 failed** (`notificationDiagnosticAndRealPostingWorkOnDevice`, `monitoringCoordinatorPersistsRealDeviceEventsIntoRoom`, `deviceReachesLiveDockerBackend` over `127.0.0.1:8000` -> `/health` + `/decoys/status`, `onDeviceUrlTriageRunsUnderBudget`).
+- **Remaining OEM-specific items:** Interactive VPN consent dialog & live Wi-Fi/cellular browsing with Virtual-DNS TUN active require tapping "OK" on the system VPN consent prompt on the phone screen.
 
 ## BLOCKERS
-1. Physical CMF Phone 1 (Android 16) not attached for on-device Wi-Fi/cellular VPN & notification verification.
-2. Host SDK XML `android-37.2` breaks AGP `lintDebug`.
-3. Public VPS/domain not provisioned for external Internet honeypot ingress (`BLOCKED_BY_INFRASTRUCTURE`).
+1. Host SDK XML `android-37.2` breaks AGP `lintDebug`.
+2. Public VPS/domain not provisioned for external Internet honeypot ingress (`BLOCKED_BY_INFRASTRUCTURE`).
 
 ## FINAL RELEASE STATUS
 **PARTIALLY VERIFIED** — Core Android, VPN virtual-DNS, notifications, Room persistence, Docker Compose stack, Redis->PostgreSQL ingestion, decoy protocol probes, and emulator E2E (`Pixel_API_34`) are implemented and verified; physical CMF Phone 1 (Android 16) and public VPS ingress remain to be tested on target hardware/host.

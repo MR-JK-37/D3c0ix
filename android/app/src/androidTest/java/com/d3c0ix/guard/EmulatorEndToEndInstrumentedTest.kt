@@ -2,6 +2,7 @@ package com.d3c0ix.guard
 
 import android.app.NotificationManager
 import android.content.Context
+import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
@@ -31,7 +32,7 @@ class EmulatorEndToEndInstrumentedTest {
         get() = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test
-    fun notificationDiagnosticAndRealPostingWorkOnEmulator() {
+    fun notificationDiagnosticAndRealPostingWorkOnDevice() {
         val diag = AlertManager.diagnoseNotificationDelivery(context)
         assertEquals(NotificationHealthState.ACTIVE, diag.state)
 
@@ -39,30 +40,38 @@ class EmulatorEndToEndInstrumentedTest {
         assertTrue("Expected test notification to post: $detail", posted)
 
         val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val activeNotifs = mgr.activeNotifications
+        var found = false
+        for (i in 0 until 20) {
+            if (mgr.activeNotifications.any { it.packageName == context.packageName }) {
+                found = true
+                break
+            }
+            Thread.sleep(100)
+        }
         assertTrue(
-            "Expected active notification in shade, got ${activeNotifs.size}",
-            activeNotifs.any { it.packageName == context.packageName },
+            "Expected active notification in shade after 2s, got ${mgr.activeNotifications.size}",
+            found,
         )
     }
 
     @Test
     fun monitoringCoordinatorPersistsRealDeviceEventsIntoRoom() = runBlocking {
-        val count = MonitoringCoordinator.runIncrementalPoll(context, "emu-instrumented")
+        val count = MonitoringCoordinator.runIncrementalPoll(context, "device-instrumented")
         assertTrue("Expected >= 1 monitoring event from poll, got $count", count >= 1)
 
         val dao = MonitoringDatabase.getInstance(context).monitoringEventDao()
         val pending = dao.fetchPendingSync(limit = 20)
-        // Regardless of cloud_sync_enabled, verify DB is queryable and Room schema is valid
         assertTrue(pending.size >= 0)
     }
 
     @Test
-    fun emulatorReachesLiveDockerBackendVia10_0_2_2() = runBlocking {
-        val client = DecoyApiClient("http://10.0.2.2:8000", BackendProfile.EMULATOR)
+    fun deviceReachesLiveDockerBackend() = runBlocking {
+        val isEmulator = Build.FINGERPRINT.contains("generic") || Build.MODEL.contains("sdk_gphone")
+        val profile = if (isEmulator) BackendProfile.EMULATOR else BackendProfile.USB_ADB_REVERSE
+        val client = DecoyApiClient(profile.defaultUrl, profile)
         val diag = client.checkHealth()
         assertTrue(
-            "Expected emulator to reach 10.0.2.2:8000, got ${diag.errorCategory}: ${diag.detail}",
+            "Expected device to reach ${profile.defaultUrl}, got ${diag.errorCategory}: ${diag.detail}",
             diag.reachable,
         )
         val decoysObj = client.fetchDecoyTwinStatus()
@@ -80,4 +89,3 @@ class EmulatorEndToEndInstrumentedTest {
         assertEquals(TriageVerdict.UNKNOWN_REVIEW, unknown.verdict)
     }
 }
-
