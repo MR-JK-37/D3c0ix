@@ -9,7 +9,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.d3c0ix.guard.data.GuardDatabase
 import com.d3c0ix.guard.data.ScanHistoryEntity
+import com.d3c0ix.guard.network.BackendEndpoint
 import com.d3c0ix.guard.network.BackendProfile
+import com.d3c0ix.guard.network.BackendValidationResult
 import com.d3c0ix.guard.network.CloudHashLookup
 import com.d3c0ix.guard.network.CloudLinkInspection
 import com.d3c0ix.guard.network.ConnectionDiagnostic
@@ -18,6 +20,7 @@ import com.d3c0ix.guard.parser.ApkInspector
 import com.d3c0ix.guard.triage.OnDeviceTriageEngine
 import com.d3c0ix.guard.triage.TriageResult
 import com.d3c0ix.guard.triage.TriageVerdict
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -50,6 +53,10 @@ data class GuardUiState(
     val activeTab: GuardTab = GuardTab.HOME,
     val backendProfile: BackendProfile = BackendProfile.USB_ADB_REVERSE,
     val backendUrl: String = BackendProfile.USB_ADB_REVERSE.defaultUrl,
+    val backendValidation: BackendValidationResult = BackendEndpoint.validate(
+        BackendProfile.USB_ADB_REVERSE.defaultUrl,
+        BackendProfile.USB_ADB_REVERSE,
+    ),
     val urlInput: String = "",
     val selectedResult: TriageResult? = null,
     val selectedScanId: String? = null,
@@ -77,9 +84,22 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
         ?: initialProfile.defaultUrl
 
     private val _state = MutableStateFlow(
-        GuardUiState(backendProfile = initialProfile, backendUrl = initialUrl)
+        GuardUiState(
+            backendProfile = initialProfile,
+            backendUrl = initialUrl,
+            backendValidation = BackendEndpoint.validate(initialUrl, initialProfile),
+        )
     )
     val state: StateFlow<GuardUiState> = _state.asStateFlow()
+
+    private val crashGuard = CoroutineExceptionHandler { _, throwable ->
+        _state.update {
+            it.copy(
+                isBusy = false,
+                statusMessage = "Handled async error safely: ${throwable.message ?: throwable::class.java.simpleName}",
+            )
+        }
+    }
 
     val historyFeed: StateFlow<List<ScanHistoryEntity>> = dao.observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -91,15 +111,24 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectProfile(profile: BackendProfile) {
+        val validation = BackendEndpoint.validate(profile.defaultUrl, profile)
         prefs.edit()
             .putString("backend_profile", profile.name)
-            .putString("backend_url", profile.defaultUrl)
+            .apply {
+                if (validation is BackendValidationResult.Valid) {
+                    putString("backend_url", validation.endpoint.baseUrlString)
+                }
+            }
             .apply()
         _state.update {
             it.copy(
                 backendProfile = profile,
                 backendUrl = profile.defaultUrl,
-                statusMessage = "Switched backend profile to ${profile.label}",
+                backendValidation = validation,
+                statusMessage = when (validation) {
+                    is BackendValidationResult.Valid -> "Switched backend profile to ${profile.label}"
+                    is BackendValidationResult.Invalid -> "${validation.errorCode}: ${validation.reason}"
+                },
             )
         }
     }
@@ -109,16 +138,24 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun updateBackendUrl(url: String) {
-        prefs.edit().putString("backend_url", url).apply()
-        _state.update { it.copy(backendUrl = url) }
+        val profile = _state.value.backendProfile
+        val validation = BackendEndpoint.validate(url, profile)
+        if (validation is BackendValidationResult.Valid) {
+            prefs.edit().putString("backend_url", validation.endpoint.baseUrlString).apply()
+        }
+        _state.update {
+            it.copy(
+                backendUrl = url,
+                backendValidation = validation,
+            )
+        }
     }
 
     fun runDiagnostics() {
-        val client = DecoyApiClient(_state.value.backendUrl)
-        val profile = _state.value.backendProfile
+        val client = DecoyApiClient(_state.value.backendUrl, _state.value.backendProfile)
         _state.update { it.copy(isBusy = true, statusMessage = "Testing backend connection...") }
-        viewModelScope.launch {
-            val diag = client.checkHealth(profile)
+        viewModelScope.launch(crashGuard) {
+            val diag = client.checkHealth()
             _state.update {
                 it.copy(
                     isBusy = false,
@@ -139,13 +176,13 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
         val triage = OnDeviceTriageEngine.triageUrl(trimmed)
         val scanId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
-        val localStatus = if (triage.verdict == TriageVerdict.BENIGN) {
+        val localStatus = if (triage.verdict == TriageVerdict.BENIGN_WITH_EVIDENCE) {
             "assessed_locally_benign"
         } else {
-            "blocked_awaiting_cloud_decision"
+            "local_${triage.verdict.name.lowercase()}"
         }
 
-        viewModelScope.launch {
+        viewModelScope.launch(crashGuard) {
             dao.upsert(
                 ScanHistoryEntity(
                     scanId = scanId,
@@ -157,7 +194,7 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
                     localEvidence = triage.evidence.joinToString("; "),
                     cloudEvidence = null,
                     riskScore = triage.riskScore,
-                    confidence = triage.confidence,
+                    confidence = triage.confidence ?: 0.0,
                     jobId = null,
                     sessionId = null,
                     status = localStatus,
@@ -173,20 +210,20 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
                 selectedResult = triage,
                 selectedScanId = scanId,
                 activeTab = GuardTab.DETAIL,
-                statusMessage = if (triage.verdict == TriageVerdict.BENIGN) {
-                    "Assessed locally as BENIGN in ${triage.durationMs} ms — not submitted to cloud."
+                statusMessage = if (triage.verdict == TriageVerdict.BENIGN_WITH_EVIDENCE) {
+                    "Assessed locally as BENIGN_WITH_EVIDENCE in ${triage.durationMs} ms — not submitted to cloud."
                 } else {
-                    "Blocked locally (${triage.verdict}) in ${triage.durationMs} ms. Tap 'Open in Cloud Decoy Browser' to inspect."
+                    "Local triage: ${triage.verdict} (${triage.durationMs} ms). Cloud Decoy Browser available if desired."
                 },
             )
         }
     }
 
     fun sendLinkToDecoyTwin(url: String) {
-        val client = DecoyApiClient(_state.value.backendUrl)
+        val client = DecoyApiClient(_state.value.backendUrl, _state.value.backendProfile)
         val scanId = _state.value.selectedScanId
         _state.update { it.copy(isBusy = true, statusMessage = "Submitting URL to isolated Decoy Browser...") }
-        viewModelScope.launch {
+        viewModelScope.launch(crashGuard) {
             runCatching { client.submitLinkToDecoy(url) }
                 .onSuccess { inspection ->
                     val bmp = inspection.lastFrameB64?.let(::decodeBase64Bitmap)
@@ -236,7 +273,7 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
             bytes = bytes,
         )
 
-        viewModelScope.launch {
+        viewModelScope.launch(crashGuard) {
             dao.upsert(
                 ScanHistoryEntity(
                     scanId = scanId,
@@ -248,7 +285,7 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
                     localEvidence = triage.evidence.joinToString("; "),
                     cloudEvidence = null,
                     riskScore = triage.riskScore,
-                    confidence = triage.confidence,
+                    confidence = triage.confidence ?: 0.0,
                     jobId = null,
                     sessionId = null,
                     status = "awaiting_consent",
@@ -270,8 +307,8 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
 
-        val client = DecoyApiClient(_state.value.backendUrl)
-        viewModelScope.launch {
+        val client = DecoyApiClient(_state.value.backendUrl, _state.value.backendProfile)
+        viewModelScope.launch(crashGuard) {
             val lookup = runCatching { client.lookupHash(features.sha256) }
                 .getOrDefault(CloudHashLookup(false, null, null))
             _state.update {
@@ -299,7 +336,7 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
 
     fun confirmAndUploadPendingApk() {
         val pending = _state.value.pendingConsent ?: return
-        val client = DecoyApiClient(_state.value.backendUrl)
+        val client = DecoyApiClient(_state.value.backendUrl, _state.value.backendProfile)
         _state.update {
             it.copy(
                 showConsentDialog = false,
@@ -307,7 +344,7 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
                 statusMessage = "Uploading ${pending.filename} with explicit user consent...",
             )
         }
-        viewModelScope.launch {
+        viewModelScope.launch(crashGuard) {
             runCatching { client.uploadApkWithConsent(pending.filename, pending.bytes, consentGranted = true) }
                 .onSuccess { res ->
                     dao.updateCloudResult(

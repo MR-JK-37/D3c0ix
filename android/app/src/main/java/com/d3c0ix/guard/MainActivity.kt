@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.d3c0ix.guard.data.ScanHistoryEntity
 import com.d3c0ix.guard.network.BackendProfile
+import com.d3c0ix.guard.network.BackendValidationResult
 import com.d3c0ix.guard.network.CloudHashLookup
 import com.d3c0ix.guard.privilege.PrivilegeManager
 import com.d3c0ix.guard.triage.TriageResult
@@ -183,6 +184,7 @@ fun GuardApp(
                 GuardTab.DETAIL -> DetailScreen(
                     result = uiState.selectedResult,
                     hashLookup = uiState.hashLookup,
+                    backendValid = uiState.backendValidation is BackendValidationResult.Valid,
                     onRedirectLink = { url -> viewModel.sendLinkToDecoyTwin(url) },
                     onRequestConsentUpload = viewModel::requestApkConsentDialog,
                 )
@@ -243,9 +245,17 @@ private fun HomeScreen(
             value = uiState.backendUrl,
             onValueChange = onBackendChange,
             label = { Text("Decoy Twin API URL (${uiState.backendProfile.label})") },
+            isError = uiState.backendValidation is BackendValidationResult.Invalid,
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
         )
+        if (uiState.backendValidation is BackendValidationResult.Invalid) {
+            Text(
+                text = "${uiState.backendValidation.errorCode}: ${uiState.backendValidation.reason}",
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
         OutlinedTextField(
             value = uiState.urlInput,
             onValueChange = onUrlChange,
@@ -294,6 +304,7 @@ private fun FeedScreen(items: List<ScanHistoryEntity>, onSelect: (ScanHistoryEnt
 private fun DetailScreen(
     result: TriageResult?,
     hashLookup: CloudHashLookup?,
+    backendValid: Boolean,
     onRedirectLink: (String) -> Unit,
     onRequestConsentUpload: () -> Unit,
 ) {
@@ -302,15 +313,16 @@ private fun DetailScreen(
         return
     }
     val tint = when (result.verdict) {
-        TriageVerdict.MALICIOUS -> Color(0xFF7F1D1D)
-        TriageVerdict.SUSPICIOUS -> Color(0xFF78350F)
-        TriageVerdict.BENIGN -> Color(0xFF14532D)
+        TriageVerdict.MALICIOUS_CONFIRMED, TriageVerdict.HIGH_RISK -> Color(0xFF7F1D1D)
+        TriageVerdict.SUSPICIOUS, TriageVerdict.UNKNOWN_REVIEW -> Color(0xFF78350F)
+        TriageVerdict.LOW_RISK, TriageVerdict.BENIGN_WITH_EVIDENCE -> Color(0xFF14532D)
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Card(colors = CardDefaults.cardColors(containerColor = tint), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp)) {
                 Text("${result.verdict} — Score ${result.riskScore}/100", fontWeight = FontWeight.Bold)
-                Text("Confidence: ${"%.2f".format(result.confidence)} | ${result.durationMs} ms")
+                val confStr = result.confidence?.let { "%.2f".format(it) } ?: "uncalibrated"
+                Text("Confidence: $confStr | ${result.durationMs} ms")
                 Text(result.targetLabel, fontFamily = FontFamily.Monospace)
             }
         }
@@ -321,20 +333,21 @@ private fun DetailScreen(
             result.attckTechniques.forEach { Text("• $it") }
         }
         if (result.targetType == "url") {
-            Button(onClick = { onRedirectLink(result.targetLabel) }) {
-                Text("Open in Cloud Decoy Browser")
+            Button(onClick = { onRedirectLink(result.targetLabel) }, enabled = backendValid) {
+                Text(if (backendValid) "Open in Cloud Decoy Browser" else "INVALID_BACKEND_URL")
             }
         } else {
             Text("SHA-256: ${result.sha256 ?: "—"}", fontFamily = FontFamily.Monospace)
             Text(
                 "Cloud hash status: " + when {
+                    !backendValid -> "Offline (INVALID_BACKEND_URL)"
                     hashLookup == null -> "Checking..."
                     hashLookup.known -> "Known (${hashLookup.latestStatus ?: "recorded"})"
                     else -> "Unknown"
                 }
             )
-            Button(onClick = onRequestConsentUpload) {
-                Text("Review Consent & Upload APK")
+            Button(onClick = onRequestConsentUpload, enabled = backendValid) {
+                Text(if (backendValid) "Review Consent & Upload APK" else "INVALID_BACKEND_URL")
             }
         }
     }

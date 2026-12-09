@@ -1,5 +1,6 @@
 package com.d3c0ix.guard.network
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -45,25 +46,48 @@ data class CloudHashLookup(
 )
 
 class DecoyApiClient(
-    private val baseUrl: String = "http://10.0.2.2:8000",
+    private val rawBaseUrl: String,
+    private val profile: BackendProfile = BackendProfile.USB_ADB_REVERSE,
 ) {
     private val http = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    suspend fun checkHealth(profile: BackendProfile): ConnectionDiagnostic = withContext(Dispatchers.IO) {
+    private fun requireEndpoint(): BackendEndpoint {
+        return when (val res = BackendEndpoint.validate(rawBaseUrl, profile)) {
+            is BackendValidationResult.Valid -> res.endpoint
+            is BackendValidationResult.Invalid ->
+                throw IllegalStateException("${res.errorCode}: ${res.reason}")
+        }
+    }
+
+    suspend fun checkHealth(): ConnectionDiagnostic = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
-        val tls = baseUrl.startsWith("https://")
-        val req = Request.Builder()
-            .url("${baseUrl.trimEnd('/')}/health")
-            .get()
-            .build()
         try {
+            val endpoint = when (val v = BackendEndpoint.validate(rawBaseUrl, profile)) {
+                is BackendValidationResult.Valid -> v.endpoint
+                is BackendValidationResult.Invalid -> {
+                    return@withContext ConnectionDiagnostic(
+                        baseUrl = rawBaseUrl,
+                        profile = profile,
+                        reachable = false,
+                        tlsActive = false,
+                        errorCategory = v.errorCode,
+                        detail = v.reason,
+                        checkedAtMs = now,
+                    )
+                }
+            }
+            val tls = endpoint.normalizedHttpUrl.isHttps
+            val req = Request.Builder()
+                .url(endpoint.buildEndpointUrl("health"))
+                .get()
+                .build()
             http.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
                     ConnectionDiagnostic(
-                        baseUrl = baseUrl,
+                        baseUrl = endpoint.baseUrlString,
                         profile = profile,
                         reachable = true,
                         tlsActive = tls,
@@ -73,7 +97,7 @@ class DecoyApiClient(
                     )
                 } else {
                     ConnectionDiagnostic(
-                        baseUrl = baseUrl,
+                        baseUrl = endpoint.baseUrlString,
                         profile = profile,
                         reachable = false,
                         tlsActive = tls,
@@ -83,13 +107,15 @@ class DecoyApiClient(
                     )
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             val (cat, msg) = DiagnosticClassifier.classifyThrowable(t)
             ConnectionDiagnostic(
-                baseUrl = baseUrl,
+                baseUrl = rawBaseUrl,
                 profile = profile,
                 reachable = false,
-                tlsActive = tls,
+                tlsActive = rawBaseUrl.trim().startsWith("https://"),
                 errorCategory = cat,
                 detail = msg,
                 checkedAtMs = now,
@@ -98,8 +124,9 @@ class DecoyApiClient(
     }
 
     suspend fun lookupHash(sha256: String): CloudHashLookup = withContext(Dispatchers.IO) {
+        val endpoint = requireEndpoint()
         val req = Request.Builder()
-            .url("${baseUrl.trimEnd('/')}/hashes/$sha256")
+            .url(endpoint.buildEndpointUrl("hashes", sha256))
             .get()
             .build()
         http.newCall(req).execute().use { resp ->
@@ -114,8 +141,9 @@ class DecoyApiClient(
     }
 
     suspend fun pollJobStatus(jobId: String): CloudJobStatus = withContext(Dispatchers.IO) {
+        val endpoint = requireEndpoint()
         val req = Request.Builder()
-            .url("${baseUrl.trimEnd('/')}/jobs/$jobId")
+            .url(endpoint.buildEndpointUrl("jobs", jobId))
             .get()
             .build()
         http.newCall(req).execute().use { resp ->
@@ -143,6 +171,7 @@ class DecoyApiClient(
     }
 
     suspend fun submitLinkToDecoy(url: String): CloudLinkInspection = withContext(Dispatchers.IO) {
+        val endpoint = requireEndpoint()
         val payload = JSONObject()
             .put("url", url)
             .put("source", "android-guard")
@@ -150,7 +179,7 @@ class DecoyApiClient(
             .toString()
 
         val req = Request.Builder()
-            .url("${baseUrl.trimEnd('/')}/links/submit")
+            .url(endpoint.buildEndpointUrl("links", "submit"))
             .post(payload.toRequestBody("application/json".toMediaType()))
             .build()
 
@@ -177,6 +206,7 @@ class DecoyApiClient(
         consentGranted: Boolean,
     ): CloudApkUploadResult = withContext(Dispatchers.IO) {
         require(consentGranted) { "Per-file user consent is required before uploading APK bytes." }
+        val endpoint = requireEndpoint()
         val body = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
             .addFormDataPart("consent_granted", "true")
@@ -189,7 +219,7 @@ class DecoyApiClient(
             .build()
 
         val req = Request.Builder()
-            .url("${baseUrl.trimEnd('/')}/apks/upload")
+            .url(endpoint.buildEndpointUrl("apks", "upload"))
             .post(body)
             .build()
 
@@ -210,17 +240,29 @@ class DecoyApiClient(
         }
     }
 
+    suspend fun sendDeviceEventsBatch(
+        deviceId: String,
+        deviceToken: String?,
+        eventsJsonArray: String,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val endpoint = requireEndpoint()
+        val builder = Request.Builder()
+            .url(endpoint.buildEndpointUrl("v1", "devices", deviceId, "events", "batch"))
+            .post(eventsJsonArray.toRequestBody("application/json".toMediaType()))
+        if (!deviceToken.isNullOrBlank()) {
+            builder.header("Authorization", "Bearer $deviceToken")
+        }
+        http.newCall(builder.build()).execute().use { resp -> resp.isSuccessful }
+    }
+
     fun connectScreencast(
         sessionId: String,
         onFrameB64: (String) -> Unit,
         onClosed: (String) -> Unit,
-    ): WebSocket {
-        val wsBase = baseUrl.trimEnd('/')
-            .replaceFirst("https://", "wss://")
-            .replaceFirst("http://", "ws://")
-        val req = Request.Builder()
-            .url("$wsBase/ws/phishing/$sessionId")
-            .build()
+    ): WebSocket? {
+        val endpoint = runCatching { requireEndpoint() }.getOrNull() ?: return null
+        val wsUrl = endpoint.buildWebSocketUrl("ws", "phishing", sessionId)
+        val req = Request.Builder().url(wsUrl).build()
         return http.newWebSocket(
             req,
             object : WebSocketListener() {
@@ -243,4 +285,3 @@ class DecoyApiClient(
         )
     }
 }
-

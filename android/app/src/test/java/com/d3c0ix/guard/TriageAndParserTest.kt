@@ -112,11 +112,11 @@ class TriageAndParserTest {
     @Test
     fun triageEngineScoresPhishingUrlAndMaliciousApkUnder300Ms() {
         val badUrl = OnDeviceTriageEngine.triageUrl("http://192.168.1.55/verify-login.xyz")
-        assertTrue(badUrl.verdict != TriageVerdict.BENIGN)
+        assertEquals(TriageVerdict.HIGH_RISK, badUrl.verdict)
         assertTrue(badUrl.durationMs < 300)
 
         val goodUrl = OnDeviceTriageEngine.triageUrl("https://example.org/docs")
-        assertEquals(TriageVerdict.BENIGN, goodUrl.verdict)
+        assertEquals(TriageVerdict.BENIGN_WITH_EVIDENCE, goodUrl.verdict)
 
         val apkOut = ByteArrayOutputStream()
         ZipOutputStream(apkOut).use { zos ->
@@ -138,7 +138,7 @@ class TriageAndParserTest {
         }
         val features = ApkInspector.inspectBytes(apkOut.toByteArray())
         val apkVerdict = OnDeviceTriageEngine.triageApk(features, "fixture.apk")
-        assertEquals(TriageVerdict.MALICIOUS, apkVerdict.verdict)
+        assertEquals(TriageVerdict.HIGH_RISK, apkVerdict.verdict)
         assertTrue(apkVerdict.durationMs < 300)
         assertTrue(apkVerdict.attckTechniques.isNotEmpty())
     }
