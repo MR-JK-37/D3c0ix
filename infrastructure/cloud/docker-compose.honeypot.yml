@@ -1,0 +1,43 @@
+# Isolated Zone B Honeypot Worker Stack (Cowrie + OpenCanary)
+# Never mount host root or Docker socket; never connect to production DBs.
+services:
+  cowrie:
+    image: cowrie/cowrie:latest
+    container_name: pave-cowrie-worker
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    cpus: 0.5
+    ports:
+      - "127.0.0.1:2222:2222"
+      - "127.0.0.1:2223:2223"
+    volumes:
+      - ./data/cowrie/var/log/cowrie:/cowrie/cowrie-git/var/log/cowrie:rw
+    networks:
+      - pave_deception_net
+
+  opencanary:
+    image: thinkst/opencanary:latest
+    container_name: pave-opencanary-worker
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 192m
+    cpus: 0.25
+    ports:
+      - "127.0.0.1:2121:21"
+      - "127.0.0.1:33060:3306"
+    volumes:
+      - ./data/opencanary:/var/tmp:rw
+    networks:
+      - pave_deception_net
+
+networks:
+  pave_deception_net:
+    driver: bridge
+    internal: true
+

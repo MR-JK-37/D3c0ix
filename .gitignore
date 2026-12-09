@@ -1,0 +1,33 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Node / Frontend
+node_modules/
+apps/web/dist/
+apps/web/.vite/
+
+# Android
+apps/android/.gradle/
+apps/android/build/
+apps/android/app/build/
+apps/android/local.properties
+*.apk
+*.aab
+
+# Runtime & Evidence Storage (never commit secrets or captured malware)
+*.db
+*.sqlite
+*.sqlite3
+data/
+/quarantine/
+/evidence_store/
+.env
+*.key
+*.pem
+
