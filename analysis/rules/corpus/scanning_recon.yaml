@@ -1,0 +1,24 @@
+# Scanning/recon: >=10 DISTINCT `target` values touched by the same
+# session within 30 seconds — probing many paths/resources quickly is the
+# signature of automated enumeration/recon rather than normal interactive
+# use of a single login page or API endpoint.
+#
+# ATT&CK Mobile mapping: T1423 (Network Service Scanning) is a real,
+# correctly-formatted Mobile technique ID and the closest semantic match
+# to "probe many distinct targets quickly".
+id: scanning_recon
+description: >
+  10 or more distinct `target` values touched by the same session within
+  30 seconds, across any decoy service.
+severity: medium
+attack_category: scanning_recon
+attck_mobile_techniques:
+  - T1423
+conditions:
+  - field: target
+    operator: ne
+    value: ""
+threshold:
+  count: 10
+  window_seconds: 30
+  distinct_field: target

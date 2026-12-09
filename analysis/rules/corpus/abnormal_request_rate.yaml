@@ -1,0 +1,25 @@
+# Abnormal request rate: >=20 events from one session within 10 seconds,
+# across ANY decoy service — a raw-volume anomaly independent of what the
+# events actually are. The single condition (`action` non-empty) is a
+# deliberate always-true match against every event, since `action` is a
+# required, never-empty field on `Event`; this rule is intentionally
+# content-agnostic and keys only on volume.
+#
+# ATT&CK Mobile mapping is approximate: T1464 (Network Denial of Service)
+# is a real, correctly-formatted Mobile technique ID and the closest
+# semantic match to "abnormally high request volume in a short window".
+id: abnormal_request_rate
+description: >
+  20 or more events from the same session within 10 seconds, across any
+  decoy service.
+severity: medium
+attack_category: abnormal_request_rate
+attck_mobile_techniques:
+  - T1464
+conditions:
+  - field: action
+    operator: ne
+    value: ""
+threshold:
+  count: 20
+  window_seconds: 10

@@ -1,0 +1,32 @@
+# Brute force: repeated failed, non-honeytoken login attempts against the
+# portal from the same session within a short window. Honeytoken logins
+# are excluded here (labels.honeytoken_used != "true") because a single
+# honeytoken touch is its own, higher-signal rule
+# (honeytoken_interaction.yaml) — we don't want every honeytoken probe to
+# also double-count as brute force.
+#
+# ATT&CK Mobile mapping is approximate: T1417 (Input Capture) is the
+# closest real, correctly-formatted Mobile technique ID to "repeated
+# credential entry attempts" — there is no Mobile-matrix technique that
+# maps 1:1 onto a web-login brute force against a decoy portal.
+id: brute_force
+description: >
+  5 or more failed portal login attempts (non-honeytoken) from the same
+  session within 60 seconds.
+severity: high
+attack_category: brute_force
+attck_mobile_techniques:
+  - T1417
+conditions:
+  - field: service
+    operator: eq
+    value: portal
+  - field: action
+    operator: eq
+    value: login_attempt
+  - field: labels.honeytoken_used
+    operator: ne
+    value: "true"
+threshold:
+  count: 5
+  window_seconds: 60

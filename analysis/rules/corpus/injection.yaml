@@ -1,0 +1,23 @@
+# Injection: single-event rule — the sanitized payload preview matches a
+# common SQLi/command-injection payload pattern. This is intentionally a
+# small, test-driven set of signatures (union select, stacked DROP TABLE,
+# command substitution `$(...)`, and a pipe-to-cat command-chaining
+# idiom), not an attempt at comprehensive WAF-grade signature coverage.
+#
+# ATT&CK Mobile mapping is approximate: T1456 (Drive-By Compromise) is a
+# real, correctly-formatted Mobile technique ID; there is no Mobile-matrix
+# technique specific to "injection payload against a decoy web/API
+# endpoint", so this is the closest plausible mapping, not an exact one.
+id: injection
+description: >
+  Payload preview matches a common SQLi/command-injection pattern
+  (union select, stacked DROP TABLE, command substitution, or
+  pipe-to-cat chaining).
+severity: critical
+attack_category: injection
+attck_mobile_techniques:
+  - T1456
+conditions:
+  - field: payload_preview
+    operator: regex
+    value: "(?i)(union\\s+select|;\\s*drop\\s+table|\\$\\(.*\\)|\\|\\|.*cat\\s)"

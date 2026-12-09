@@ -177,17 +177,175 @@ only, per plan.
   the first time the suite was run; fixed in all four socket-based test
   files).
 
+## Done (Phase 3)
+
+**YAML rule DSL, rule engine, and attack classification**
+
+- `analysis/rules/dsl.py` — Pydantic v2 schema for the rule YAML: `Rule`
+  (`id`, `description`, `severity`, `attack_category`,
+  `attck_mobile_techniques`, `conditions`, optional `threshold`, optional
+  simplified `sequence`), `RuleCondition` (dotted-path `field` + operator
+  `eq`/`ne`/`gt`/`gte`/`lt`/`lte`/`contains`/`regex`/`in` + `value`), and
+  `RuleThreshold` (`count`, `window_seconds`, optional `distinct_field` —
+  a documented extension: when set, the engine counts DISTINCT values of
+  that field among matching events instead of raw event count). Attack
+  categories are restricted to what P0's decoys (portal/API, ADB, DNS
+  sinkhole, TCP catch-all) can actually observe: `brute_force`,
+  `credential_stuffing`, `scanning_recon`, `injection`,
+  `abnormal_request_rate`, `honeytoken_interaction`, and the fallback
+  `abnormal_unknown`. Mobile-malware categories (banking trojan, RAT C2,
+  SMS stealer) are explicitly out of scope for P0 and never emitted by any
+  rule — called out in the module docstring, since they'd need the
+  Android client / honey_phone, which doesn't exist yet.
+- `analysis/rules/engine.py` — `RuleEngine`: loads a directory of YAML
+  rule files (fails loudly — `FileNotFoundError`/`ValueError` on empty
+  dirs, invalid YAML, or schema-invalid rules, never silently skips),
+  compiles each `RuleCondition` into a predicate over an Event-as-dict
+  (dotted-path lookup via `_get_dotted`, e.g. `features.request_rate`,
+  `labels.honeytoken_used`), and exposes
+  `evaluate_event(event, recent_session_events) -> list[RuleMatch]`. For
+  non-threshold rules, all conditions must match the single event
+  (AND). For threshold rules, the engine filters `recent_session_events`
+  to the rule's own `window_seconds` ending at the triggering event, then
+  either counts matching events or (with `distinct_field` set) counts
+  distinct values of that field, firing when the count reaches
+  `threshold.count`. The engine is a pure function — no DB/Redis access
+  anywhere in this module.
+- `analysis/rules/session_window.py` — the one place in `analysis.rules`
+  that touches the database: `get_session_events()` (events for a
+  session, optionally windowed by `before_ts_ns`/`window_seconds`) and
+  `get_distinct_session_ids()` (distinct `session_id`s with activity
+  since a cutoff), both querying `server.models.EventRow` via an async
+  `AsyncSession`.
+- `analysis/rules/corpus/*.yaml` — 6 rules, one file each (list below).
+- `analysis/classification/classifier.py` — `classify_session(session_id,
+  rule_matches) -> Classification`: picks the highest-severity match's
+  `attack_category`, breaking ties by a documented `CATEGORY_PRIORITY`
+  list (honeytoken_interaction > injection > credential_stuffing >
+  brute_force > scanning_recon > abnormal_request_rate >
+  abnormal_unknown); falls back to `abnormal_unknown` with a fixed
+  confidence of 0.3 when there are zero rule matches (the P0,
+  rule-engine-only novelty signal — the real ML novelty detector is
+  Phase 4). Confidence for a matched session is the documented heuristic
+  `min(1.0, 0.5 + 0.1 * len(rule_matches))` — explicitly NOT a calibrated
+  probability. `persist_classification()` upserts one `ClassificationRow`
+  per `session_id` — **no new migration was needed**: `ClassificationRow`
+  (added in Phase 1) already had `attack_type`, `confidence`, `rule_hits`
+  (JSONB), `model_version`, and `created_ts_ns`, which map directly onto
+  `attack_category`/`confidence`/`{"matched_rule_ids": [...]}`/
+  `"rule-engine-v1"`/`evaluated_at_ts_ns`.
+- `analysis/classification/pipeline.py` — `classify_recent_sessions(
+  session_factory, since_ts_ns=None, rule_engine=None) -> int`: finds
+  distinct session ids with activity since `since_ts_ns` (or all
+  sessions), for each one loads its full event history, evaluates every
+  event against the full rule corpus using that session's own events as
+  `recent_session_events`, aggregates all `RuleMatch`es, classifies, and
+  persists. Returns the count of sessions classified. This is what
+  Phase 5's evaluation harness will call after driving traffic through
+  the decoys.
+- `tests/test_rules.py` — 12 pure unit tests (no DB/Redis): one positive
+  + one negative fixture per corpus rule, built directly as `Event`
+  objects and evaluated via a real `RuleEngine` loaded from
+  `analysis/rules/corpus/`. Positive cases assert the target rule's exact
+  `rule_id`/`severity`/`attack_category`; negative cases assert the full
+  match list is empty.
+- `tests/test_classification.py` — 4 pure unit tests for
+  `classify_session`'s fallback/priority/confidence logic, plus 1 real
+  integration test that inserts real `EventRow`s for a session (5
+  identical-credential failed portal logins) via `db_session_factory`,
+  calls `classify_recent_sessions()`, and asserts a real
+  `ClassificationRow` was persisted with `attack_type="brute_force"`,
+  `model_version="rule-engine-v1"`, and `"brute_force"` present in
+  `rule_hits["matched_rule_ids"]`.
+- No new dependencies — `pyyaml`/`pydantic`/`sqlalchemy` were already
+  installed from Phase 0/1.
+
+### Phase 3 rule corpus
+
+| Rule id | Severity | Category | Fires when |
+|---|---|---|---|
+| `brute_force` | high | `brute_force` | >=5 failed, non-honeytoken portal `login_attempt` events from one session within 60s |
+| `credential_stuffing` | high | `credential_stuffing` | >=5 DISTINCT credential pairs (by `payload_hash`) submitted to the portal login from one session within 60s |
+| `scanning_recon` | medium | `scanning_recon` | >=10 DISTINCT `target` values touched by one session within 30s, across any service |
+| `injection` | critical | `injection` | single event whose `payload_preview` matches a SQLi/command-injection pattern (union select, stacked DROP TABLE, `$(...)`, pipe-to-cat chaining) |
+| `abnormal_request_rate` | medium | `abnormal_request_rate` | >=20 events from one session within 10s, across any service |
+| `honeytoken_interaction` | critical | `honeytoken_interaction` | single event with `labels.honeytoken_used == "true"` |
+
+### Phase 3 verified commands
+
+Full suite (Phase 1's 13 + Phase 2's 14 + Phase 3's 17 new = 44 tests, all
+real — Phase 3's rule tests are pure, the one classification integration
+test runs against the real `decoix-postgres-test` container):
+
+```
+$ .venv/bin/python -m pytest tests/ -v
+============================= test session starts ==============================
+platform linux -- Python 3.12.13, pytest-9.2.0, pluggy-1.7.0 -- /home/mr1jk1/Documents/INTRAHACKATHON/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/mr1jk1/Documents/INTRAHACKATHON
+configfile: pyproject.toml
+plugins: anyio-4.16.0, asyncio-1.5.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 44 items
+
+tests/test_classification.py::test_classify_session_falls_back_to_abnormal_unknown_with_no_matches PASSED [  2%]
+tests/test_classification.py::test_classify_session_picks_highest_severity_category PASSED [  4%]
+tests/test_classification.py::test_classify_session_breaks_ties_by_category_priority PASSED [  6%]
+tests/test_classification.py::test_classify_session_confidence_scales_with_match_count_and_caps_at_1 PASSED [  9%]
+tests/test_classification.py::test_classify_recent_sessions_persists_real_classification_row PASSED [ 11%]
+tests/test_decoy_adb.py::test_cnxn_handshake_returns_real_cnxn_frame_and_logs_event PASSED [ 13%]
+tests/test_decoy_adb.py::test_open_shell_request_is_never_executed_and_returns_clse PASSED [ 15%]
+tests/test_decoy_dns.py::test_a_record_query_returns_sinkhole_answer_and_logs_event PASSED [ 18%]
+tests/test_decoy_framework.py::test_health_snapshot_fields PASSED        [ 20%]
+tests/test_decoy_framework.py::test_start_sets_running PASSED            [ 22%]
+tests/test_decoy_framework.py::test_connection_admitted_enforces_max_connections PASSED [ 25%]
+tests/test_decoy_framework.py::test_connection_released_decrements_and_floors_at_zero PASSED [ 27%]
+tests/test_decoy_framework.py::test_release_frees_capacity_for_new_admit PASSED [ 29%]
+tests/test_decoy_framework.py::test_run_with_session_limit_cancels_long_running_coro PASSED [ 31%]
+tests/test_decoy_portal.py::test_honey_account_login_is_tagged_but_response_is_generic PASSED [ 34%]
+tests/test_decoy_portal.py::test_non_honey_login_is_not_tagged_and_also_generic PASSED [ 36%]
+tests/test_decoy_portal.py::test_api_users_read_is_logged_as_event PASSED [ 38%]
+tests/test_decoy_tcp_catchall.py::test_http_looking_bytes_are_fingerprinted_and_connection_closed PASSED [ 40%]
+tests/test_decoy_tcp_catchall.py::test_unknown_binary_bytes_are_fingerprinted_unknown PASSED [ 43%]
+tests/test_events.py::test_payload_hash_is_deterministic_sha256 PASSED   [ 45%]
+tests/test_events.py::test_payload_hash_matches_hashlib_directly PASSED  [ 47%]
+tests/test_events.py::test_redact_payload_masks_long_hex_token PASSED    [ 50%]
+tests/test_events.py::test_redact_payload_masks_jwt_like_string PASSED   [ 52%]
+tests/test_events.py::test_redact_payload_truncates_long_payloads PASSED [ 54%]
+tests/test_events.py::test_redact_payload_handles_empty_and_none PASSED  [ 56%]
+tests/test_events.py::test_event_from_raw_payload_computes_hash_and_preview PASSED [ 59%]
+tests/test_events.py::test_event_defaults_are_sensible PASSED            [ 61%]
+tests/test_events.py::test_event_round_trips_through_json PASSED        [ 63%]
+tests/test_ingest.py::test_publish_and_consume_lands_exact_row_count PASSED [ 65%]
+tests/test_ingest.py::test_duplicate_delivery_is_idempotent PASSED       [ 68%]
+tests/test_ingest.py::test_failed_processing_lands_in_deadletter_and_is_acked PASSED [ 70%]
+tests/test_ingest.py::test_latency_histogram_records_observations PASSED [ 72%]
+tests/test_rules.py::test_brute_force_positive_fires_on_5_failed_attempts_same_session PASSED [ 75%]
+tests/test_rules.py::test_brute_force_negative_does_not_fire_on_4_failed_attempts PASSED [ 77%]
+tests/test_rules.py::test_credential_stuffing_positive_fires_on_5_distinct_credential_pairs PASSED [ 79%]
+tests/test_rules.py::test_credential_stuffing_negative_does_not_fire_on_4_distinct_credential_pairs PASSED [ 81%]
+tests/test_rules.py::test_scanning_recon_positive_fires_on_10_distinct_targets PASSED [ 84%]
+tests/test_rules.py::test_scanning_recon_negative_does_not_fire_on_9_distinct_targets PASSED [ 86%]
+tests/test_rules.py::test_injection_positive_fires_on_union_select_payload PASSED [ 88%]
+tests/test_rules.py::test_injection_negative_does_not_fire_on_benign_payload PASSED [ 90%]
+tests/test_rules.py::test_abnormal_request_rate_positive_fires_on_20_events_in_10s PASSED [ 93%]
+tests/test_rules.py::test_abnormal_request_rate_negative_does_not_fire_on_19_events_in_10s PASSED [ 95%]
+tests/test_rules.py::test_honeytoken_interaction_positive_fires_when_honeytoken_used PASSED [ 97%]
+tests/test_rules.py::test_honeytoken_interaction_negative_does_not_fire_without_honeytoken PASSED [100%]
+
+============================== 44 passed in 2.51s ==============================
+```
+
 ## Next
 
-**Phase 3: rule engine + classification**
+**Phase 4: behaviour analysis, novelty, risk scoring**
 
-- Rule engine that flags known-bad patterns across interaction events
-  (brute force, payload signatures, command sequences) — PS03 item 3.
-- Per-session attack-type classification with a confidence score — PS03
-  item 4.
-- Wire rule engine + classifier outputs into the `classifications` /
-  `risk_scores` tables already defined in `docs/architecture.md` /
-  `server/models.py`.
+- Cross-session behaviour scoring comparing a session's feature vector
+  against historical sessions — PS03 item 5.
+- Novelty scoring (ML-based) refining/replacing the Phase 3
+  `abnormal_unknown` rule-engine fallback — PS03 item 6.
+- Risk scoring combining rule hits + behaviour/novelty signals into a
+  per-session score, persisted into `risk_scores` — PS03 item 7.
 
 ## Blocked
 

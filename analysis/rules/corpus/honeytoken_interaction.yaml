@@ -1,0 +1,22 @@
+# Honeytoken interaction: single-event rule — a planted honey
+# credential/account was used (decoy/portal/honeytokens.py sets
+# labels["honeytoken_used"] = "true" on the logged Event when a login
+# attempt matches a honey account, regardless of the generic 401 response
+# the attacker actually sees). Any touch of a honeytoken is high-signal:
+# a real/legitimate user would never know or use these credentials.
+#
+# ATT&CK Mobile mapping is approximate: T1413 (Access Sensitive Data in
+# Device Logs) is a real, correctly-formatted Mobile technique ID; chosen
+# as the closest plausible mapping for "accessed/used planted sensitive
+# credential material", not an exact semantic match.
+id: honeytoken_interaction
+description: >
+  A planted honeytoken credential/account was used in a login attempt.
+severity: critical
+attack_category: honeytoken_interaction
+attck_mobile_techniques:
+  - T1413
+conditions:
+  - field: labels.honeytoken_used
+    operator: eq
+    value: "true"
