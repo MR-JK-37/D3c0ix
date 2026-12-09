@@ -135,25 +135,48 @@ def create_portal_app(service: "PortalService") -> FastAPI:
         )
         await service.emit(event)
 
+    # NOTE (bug found and fixed in Phase 5, see docs/PROGRESS.md): every
+    # handler below sets the session cookie directly on the SAME response
+    # object it returns, rather than on a separate FastAPI-injected
+    # `Response` parameter. FastAPI does NOT merge headers set on an
+    # injected `Response` parameter into a *different* response object a
+    # handler constructs and returns — only headers set on the object
+    # that is actually returned reach the client. The original Phase 2
+    # code called `_session_id(request, response)` against an injected
+    # `response` parameter and then returned a brand-new `HTMLResponse`,
+    # so `Set-Cookie` was silently never delivered: every request from a
+    # given client was treated as cookie-less, and the portal minted a
+    # fresh random session token on every single request. This broke any
+    # multi-request session correlation (the exact mechanism
+    # `analysis/rules/corpus/{brute_force,credential_stuffing,
+    # scanning_recon}.yaml` depend on), surfaced when Phase 5's
+    # simulators tried to reconstruct a stable session_id from the
+    # cookie a real browser/client would actually receive.
+
     @app.get("/", response_class=HTMLResponse)
-    async def root(request: Request, response: Response) -> HTMLResponse:
-        await _emit(request, response, action="page_view", target="/", raw_payload="")
+    async def root(request: Request) -> HTMLResponse:
         html = LOGIN_PAGE_HTML.format(message="")
-        return HTMLResponse(content=html)
+        response = HTMLResponse(content=html)
+        await _emit(request, response, action="page_view", target="/", raw_payload="")
+        return response
 
     @app.get("/login", response_class=HTMLResponse)
-    async def login_page(request: Request, response: Response) -> HTMLResponse:
-        await _emit(request, response, action="page_view", target="/login", raw_payload="")
+    async def login_page(request: Request) -> HTMLResponse:
         html = LOGIN_PAGE_HTML.format(message="")
-        return HTMLResponse(content=html)
+        response = HTMLResponse(content=html)
+        await _emit(request, response, action="page_view", target="/login", raw_payload="")
+        return response
 
     @app.post("/login", response_class=HTMLResponse)
     async def login_submit(
         request: Request,
-        response: Response,
         username: str = Form(...),
         password: str = Form(...),
     ) -> HTMLResponse:
+        # ALWAYS a generic failure — never grants real access, regardless
+        # of whether the credentials matched a honey account.
+        response = HTMLResponse(content=LOGIN_PAGE_HTML.format(message="Invalid username or password."), status_code=401)
+
         session_id = _session_id(request, response)
         honeytoken_hit = is_honey_account(username)
         labels = {"honeytoken_used": "true"} if honeytoken_hit else {}
@@ -169,18 +192,21 @@ def create_portal_app(service: "PortalService") -> FastAPI:
         )
         await service.emit(event)
 
-        # ALWAYS a generic failure — never grants real access, regardless
-        # of whether the credentials matched a honey account.
-        html = LOGIN_PAGE_HTML.format(message="Invalid username or password.")
-        return HTMLResponse(content=html, status_code=401)
+        return response
 
     @app.get("/api/users")
-    async def api_users(request: Request, response: Response) -> JSONResponse:
+    async def api_users(request: Request) -> JSONResponse:
+        response = JSONResponse(content={"users": FAKE_USERS})
         await _emit(request, response, action="api_read", target="/api/users", raw_payload="")
-        return JSONResponse(content={"users": FAKE_USERS})
+        return response
 
     @app.get("/api/accounts/{account_id}")
-    async def api_account(request: Request, response: Response, account_id: str) -> JSONResponse:
+    async def api_account(request: Request, account_id: str) -> JSONResponse:
+        record = FAKE_ACCOUNTS.get(account_id)
+        if record is None:
+            response = JSONResponse(content={"error": "account not found"}, status_code=404)
+        else:
+            response = JSONResponse(content=record)
         await _emit(
             request,
             response,
@@ -188,10 +214,7 @@ def create_portal_app(service: "PortalService") -> FastAPI:
             target=f"/api/accounts/{account_id}",
             raw_payload=account_id,
         )
-        record = FAKE_ACCOUNTS.get(account_id)
-        if record is None:
-            return JSONResponse(content={"error": "account not found"}, status_code=404)
-        return JSONResponse(content=record)
+        return response
 
     return app
 

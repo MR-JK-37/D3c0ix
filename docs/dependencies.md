@@ -61,3 +61,26 @@ run and reusing them avoided double-provisioning the same ports.
 Both verified via `pip show <package>` against the actual installed
 wheel's `License-Expression` metadata field, confirmed against the
 upstream `LICENSE` file bundled in each wheel.
+
+## Phase 5 additions
+
+No new packages were added for Phase 5 (simulators + evaluation
+harness). `httpx` was already installed (Phase 0's dev dependency,
+`pyproject.toml`'s `[project.optional-dependencies].dev`) and is used
+directly by `simulators/_portal_client.py`/`simulators/scanner.py`/
+`simulators/brute_forcer.py`/`simulators/phishing_kit.py`/
+`simulators/benign_user.py` as the real async HTTP client driving
+traffic against the decoy portal — not just for tests anymore, so it is
+now also a genuine runtime dependency of `evaluation.harness`, not only
+a dev/test one (`pyproject.toml` was not changed to move it, since it
+remains correct either way: `evaluation.harness` is itself a dev/eval
+tool, not part of the deployed decoy/analysis stack).
+
+`evaluation/metrics.py::compute_classification_metrics()` deliberately
+does NOT import `sklearn.metrics.precision_recall_fscore_support` for
+its precision/recall/F1 computation, even though `scikit-learn` is
+already an installed dependency (Phase 0/4) — see that module's
+docstring for the reasoning (plain TP/FP/FN counting has no
+averaging-mode footguns and keeps the module import-light for a few
+lines of arithmetic). This is a deliberate choice documented at the use
+site, not a missed opportunity.
