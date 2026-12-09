@@ -1,10 +1,10 @@
-# Planned Dependencies (Phase 0)
+# Dependencies
 
-These are the dependencies planned for the P0/P1 Python backend. None of
-this code exists yet — this is a forward-looking dependency plan, not an
-installed `requirements.txt` or `pyproject.toml`. License information was
-checked against each project's own published license file to the best of
-current knowledge.
+Phase 1 implemented and installed the Python backend dependencies planned
+in Phase 0 (see `pyproject.toml`), plus a small number of additions
+discovered while wiring up async SQLAlchemy + Alembic. License information
+was checked against each project's own published license file to the best
+of current knowledge.
 
 | Package | Purpose | License | Size impact |
 |---|---|---|---|
@@ -20,6 +20,16 @@ current knowledge.
 | pytest-asyncio | Async test support for ingest consumer / API tests | Apache-2.0 | Small (dev only) |
 | httpx | Async HTTP client for API tests and inter-service calls | BSD-3-Clause | Small |
 | testcontainers | Spin up real Postgres/Redis containers for integration tests | Apache-2.0 | Small-medium (dev only, requires Docker) |
+| asyncpg | Async PostgreSQL driver used by the SQLAlchemy async engine (`postgresql+asyncpg://`) | Apache-2.0 | Small-medium — native wheel |
+| greenlet | Required by SQLAlchemy's asyncio extension (`sqlalchemy.ext.asyncio`) to bridge sync/async internals | MIT | Small — native wheel |
+| hatchling | Build backend for `pyproject.toml` (chosen over setuptools for a simpler, PEP 621-native config) | MIT | Small (build-time only) |
 
 Note: `pytest-asyncio` is Apache-2.0, not MIT — called out explicitly since
-it's easy to assume it matches `pytest`'s MIT license.
+it's easy to assume it matches `pytest`'s MIT license. `asyncpg` is also
+Apache-2.0, not BSD/MIT like most of the SQLAlchemy stack.
+
+Phase 1 note: `testcontainers` is installed and importable (verified via
+`pip show testcontainers`), but the actual Phase 1 test run used manually
+started Docker containers (`valkey/valkey:8` on 6379, `postgres:16` on
+5432) instead, since they were already up and reachable before the test
+run and reusing them avoided double-provisioning the same ports.
