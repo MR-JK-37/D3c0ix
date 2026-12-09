@@ -124,3 +124,12 @@ Python (`pyproject.toml`):
 | Package | Purpose | License | Size impact |
 |---|---|---|---|
 | `docker` (`docker-py`) | Python Docker SDK used by `decoy/honey_phone/manager.py` to launch, limit, seed, and tear down isolated Redroid containers | Apache-2.0 | Small |
+
+
+## P3 additions (Ed25519 Signed Command Channel)
+
+Python (`pyproject.toml`):
+
+| Package | Purpose | License | Size impact |
+|---|---|---|---|
+| `cryptography` | Ed25519 key generation, signing, and verification for cloud-to-device commands (`server/auth/signed_commands.py`) | Apache-2.0 OR BSD-3-Clause | Small-medium (~4.9 MB wheel) |

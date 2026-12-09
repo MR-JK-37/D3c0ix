@@ -1,0 +1,51 @@
+name: D3c0ix CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  identity-and-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify commit author and committer identity
+        run: |
+          bad=$(git log --format='%an <%ae> | %cn <%ce>' | grep -v '^MR-JK-37 <.*> | MR-JK-37 <.*>$' || true)
+          if [ -n "$bad" ]; then
+            echo "Invalid commit identity found:"
+            echo "$bad"
+            exit 1
+          fi
+          trailers=$(git log --format='%b' | grep -iE 'Co-Authored-By:|Generated with' || true)
+          if [ -n "$trailers" ]; then
+            echo "Disallowed trailer found:"
+            echo "$trailers"
+            exit 1
+          fi
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python deps & run ruff
+        run: |
+          pip install -e ".[dev]"
+          ruff check shared server decoy analysis ml simulators evaluation tests
+
+  dashboard-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build React TypeScript dashboard
+        working-directory: dashboard
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+

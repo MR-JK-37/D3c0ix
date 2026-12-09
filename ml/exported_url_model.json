@@ -1,0 +1,23 @@
+{
+  "model_name": "d3c0ix_url_linear_v1",
+  "feature_names": [
+    "is_raw_ip",
+    "has_suspicious_tld",
+    "phishing_keyword_hits",
+    "is_cleartext_http",
+    "has_obfuscation"
+  ],
+  "bias": -4.042919029041402,
+  "weights": [
+    1.1827734846321187,
+    1.3982450047976158,
+    4.36762440058943,
+    0.9836852232661494,
+    1.00963598360018
+  ],
+  "metrics": {
+    "pr_auc": 0.9990338164251207,
+    "recall_at_1pct_fpr": 1.0,
+    "per_sample_latency_us": 1.9260555555555556
+  }
+}

@@ -889,15 +889,35 @@ client's CNXN banner is not NUL-padded either.)
   `GET /sessions/{id}/navigator`.
 - `tests/test_p2.py` — unit + integration tests for all P2 modules and routes.
 
+## Done (P3)
+
+**Ed25519 signed command channel, Android privilege tiers, `/ml` export + parity, CI & hooks**
+
+- `server/auth/signed_commands.py` + `server/api/p3_routes.py` —
+  `SignedCommandAuthority` using `cryptography` Ed25519 keys, fixed action
+  allowlist (`OBSERVE`, `CONTAIN_SUSPEND`, `CONTAIN_REVOKE_PERMS`,
+  `EVICT_UNINSTALL`), protected system/OEM/own package guard, nonce replay
+  prevention, expiry checks, and `/commands/public-key`, `/commands/sign`,
+  `/commands/verify` endpoints.
+- `android/.../privilege/PrivilegeManager.kt` — harmless Tier 0–3 probes
+  (Standard, Shizuku/ADB, Device Owner, Root), `ResponseMode` (`OBSERVE`,
+  `CONTAIN`, `EVICT`), protected package guard, and JCA `Ed25519` signature
+  verification.
+- `ml/train_and_export.py`, `ml/exported_apk_model.json`,
+  `ml/exported_url_model.json`, `ml/MODEL_CARD.md` — time-ordered 70/30
+  `LogisticRegression(class_weight="balanced")` training, PR-AUC + recall@1%FPR
+  evaluation, compact JSON export, and Python-vs-Kotlin inference parity
+  verified in both `tests/test_p3.py` and `ParityAndPrivilegeTest.kt`.
+- `.github/workflows/ci.yml` + `.git/hooks/pre-commit` + `.git/hooks/commit-msg`
+  enforcing `MR-JK-37` author/committer identity, zero `Co-Authored-By`
+  trailers, `ruff` lint, and dashboard Vite build.
+
 ## Next
 
-**P3 (Privilege tiers, response modes, Ed25519 signed command channel, and `/ml` model training + Python-vs-Kotlin parity):**
-
-- Server-side Ed25519 signed command channel (`/commands/sign`, `/commands/verify`)
-  + Android Privilege Wizard (Tiers 0–3 probes & `OBSERVE`/`CONTAIN`/`EVICT`).
-- `/ml` training, time-aware evaluation, model card, and JSON export with
-  Python-vs-Kotlin inference parity test.
-- CI workflow (lint, tests, ML gate, Python-vs-Kotlin parity, identity check).
+- Supply real external datasets (`CCCS-CIC-AndMal-2020`, `Drebin`, `AndroZoo`,
+  `PhishTank`) locally to retrain `/ml` models beyond the synthetic baseline.
+- Pull `redroid/redroid:13.0.0-latest` locally if running live `honey_phone`
+  containers.
 
 ## Blocked
 

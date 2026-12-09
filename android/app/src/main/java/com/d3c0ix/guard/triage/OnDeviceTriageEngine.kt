@@ -44,18 +44,29 @@ object OnDeviceTriageEngine {
     private val PHISHING_KEYWORDS = listOf("login", "verify", "update-bank", "kyc", "signin", "wallet", "otp", "secure-account")
     private val RAW_IP_URL = Regex("""^https?://\d{1,3}(\.\d{1,3}){3}(:\d+)?(/.*)?$""")
 
-    // Compact linear model weights for APK features:
-    // [dangerousPermissionCount, hasDynamicCodeLoading, hasRuntimeExec, hasSmsApi, hasAccessibilityAbuse, urlCount]
-    private val APK_LINEAR_MODEL = LinearModelWeights(
-        bias = -2.2,
-        weights = doubleArrayOf(0.55, 1.4, 1.1, 1.2, 1.8, 0.25),
+    // Exported from ml/exported_apk_model.json (d3c0ix_apk_linear_v1)
+    val APK_LINEAR_MODEL = LinearModelWeights(
+        bias = -7.772067723630132,
+        weights = doubleArrayOf(
+            2.9920776871273733,
+            1.1652815134568903,
+            0.6163541402952618,
+            0.6226947552636709,
+            0.42472005869508567,
+            1.5025189111268744,
+        ),
     )
 
-    // Compact linear model weights for URL features:
-    // [isRawIp, hasSuspiciousTld, keywordHits, isCleartextHttp, hasAtSymbolOrLongHost]
-    private val URL_LINEAR_MODEL = LinearModelWeights(
-        bias = -2.0,
-        weights = doubleArrayOf(2.1, 1.5, 1.1, 0.7, 1.3),
+    // Exported from ml/exported_url_model.json (d3c0ix_url_linear_v1)
+    val URL_LINEAR_MODEL = LinearModelWeights(
+        bias = -4.042919029041402,
+        weights = doubleArrayOf(
+            1.1827734846321187,
+            1.3982450047976158,
+            4.36762440058943,
+            0.9836852232661494,
+            1.00963598360018,
+        ),
     )
 
     private val BLOCKED_SHA256 = setOf(

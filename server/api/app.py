@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from server.api.p1_routes import create_p1_router
 from server.api.p2_routes import create_p2_router
+from server.api.p3_routes import create_p3_router
 from server.api.schemas import (
     CampaignListOut,
     CampaignOut,
@@ -424,6 +425,7 @@ def create_api_app(
             quarantine_dir=quarantine_dir,
         )
     )
+    app.include_router(create_p3_router())
 
     return app
 

@@ -1,0 +1,25 @@
+{
+  "model_name": "d3c0ix_apk_linear_v1",
+  "feature_names": [
+    "dangerous_permission_count",
+    "has_dynamic_code_loading",
+    "has_runtime_exec",
+    "has_sms_api",
+    "has_accessibility_abuse",
+    "dex_url_count_capped"
+  ],
+  "bias": -7.772067723630132,
+  "weights": [
+    2.9920776871273733,
+    1.1652815134568903,
+    0.6163541402952618,
+    0.6226947552636709,
+    0.42472005869508567,
+    1.5025189111268744
+  ],
+  "metrics": {
+    "pr_auc": 1.0,
+    "recall_at_1pct_fpr": 1.0,
+    "per_sample_latency_us": 2.2651777777777777
+  }
+}

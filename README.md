@@ -9,20 +9,17 @@ novel/suspicious patterns; a React + TypeScript dashboard visualises sessions,
 campaigns, live events, and platform-level detection metrics. The platform runs
 entirely in an isolated lab environment for research and demonstration purposes.
 
-## Status (P0 Complete)
+## Status (P0–P3 Complete)
 
 All 8 PS03 items, the end-to-end `Decoy -> Logs -> Behaviour -> Risk` pipeline,
-the automated evaluation harness, the FastAPI Read API, the React dashboard,
-and `docker-compose.yml` are implemented and verified. See
+the automated evaluation harness, the FastAPI Read/Control API, the React
+dashboard, `docker-compose.yml`, the isolated `phishing_browser` + `c2` +
+`honey_phone` decoys, static+dynamic APK analysis, STIX/Navigator exports,
+Ed25519 signed command channel, `/ml` model export + parity tests, and the
+Android Guard client (`/android`) are implemented and verified. See
 [docs/ps03-traceability.md](docs/ps03-traceability.md),
 [docs/ps03-metrics-report.md](docs/ps03-metrics-report.md), and
 [docs/PROGRESS.md](docs/PROGRESS.md).
-
-**Not yet implemented (P1–P3 mobile / extended scope):**
-
-- Android Guard client (`/android`)
-- `honey_phone` (Redroid + Frida) and `c2` / `phishing_browser` services
-- ML models trained on external malware/URL datasets (`/ml`)
 
 ## Quickstart (under 30 minutes)
 

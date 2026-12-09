@@ -24,6 +24,7 @@ dependencies = [
     "python-multipart>=0.0.9",
     "playwright>=1.50",
     "docker>=7.0",
+    "cryptography>=43.0",
 ]
 
 [project.optional-dependencies]
