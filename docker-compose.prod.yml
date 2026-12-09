@@ -1,0 +1,186 @@
+services:
+  caddy:
+    image: caddy:2.8-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      D3C0IX_DOMAIN: ${D3C0IX_DOMAIN:?Set D3C0IX_DOMAIN in .env}
+    volumes:
+      - ./infra/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+      - dashboard
+    networks:
+      - edge
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-decoix}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB:-decoix}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - backend
+    restart: unless-stopped
+
+  redis:
+    image: valkey/valkey:8-alpine
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - backend
+      - decoy_isolated
+    restart: unless-stopped
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-decoix}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - backend
+    restart: "no"
+
+  ingest:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: ["python", "-m", "server.ingest.consumer"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-decoix}
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    networks:
+      - backend
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: ["python", "-m", "server.worker"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-decoix}
+      D3C0IX_QUARANTINE_DIR: /var/lib/decoix/quarantine
+      ANALYSIS_INTERVAL_SECONDS: "5.0"
+    volumes:
+      - quarantine_data:/var/lib/decoix/quarantine
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - backend
+    restart: unless-stopped
+
+  browser_worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: ["python", "-m", "decoy.phishing_browser.worker"]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      D3C0IX_EGRESS_MODE: ${D3C0IX_EGRESS_MODE:-offline}
+    depends_on:
+      redis:
+        condition: service_healthy
+    mem_limit: 1g
+    cpus: 1.0
+    networks:
+      - decoy_isolated
+      - edge
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: ["python", "-m", "server.api.app"]
+    environment:
+      D3C0IX_ENV: production
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-decoix}
+      D3C0IX_QUARANTINE_DIR: /var/lib/decoix/quarantine
+      D3C0IX_JWT_SECRET: ${D3C0IX_JWT_SECRET:?Set strong 32+ char D3C0IX_JWT_SECRET}
+      D3C0IX_ADMIN_USERNAME: ${D3C0IX_ADMIN_USERNAME:-admin}
+      D3C0IX_ADMIN_PASSWORD: ${D3C0IX_ADMIN_PASSWORD:?Set strong D3C0IX_ADMIN_PASSWORD}
+      PHISHING_WORKER_URL: http://browser_worker:8090
+      API_HOST: 0.0.0.0
+      API_PORT: "8000"
+    volumes:
+      - quarantine_data:/var/lib/decoix/quarantine
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - backend
+      - edge
+    restart: unless-stopped
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: dashboard/Dockerfile
+    depends_on:
+      - api
+    networks:
+      - edge
+    restart: unless-stopped
+
+  decoy_portal:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: ["python", "-m", "decoy.portal.app"]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      PORTAL_HOST: 0.0.0.0
+      PORTAL_PORT: "8080"
+    ports:
+      - "8080:8080"
+    depends_on:
+      redis:
+        condition: service_healthy
+    mem_limit: 256m
+    cpus: 0.5
+    networks:
+      - decoy_isolated
+    restart: unless-stopped
+
+volumes:
+  pg_data:
+  quarantine_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  decoy_isolated:
+    driver: bridge
+    internal: true
+  backend:
+    driver: bridge
+    internal: true
+  edge:
+    driver: bridge
+

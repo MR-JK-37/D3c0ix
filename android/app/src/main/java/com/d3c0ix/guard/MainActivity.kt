@@ -3,6 +3,7 @@ package com.d3c0ix.guard
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -32,6 +34,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -44,6 +47,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.d3c0ix.guard.data.ScanHistoryEntity
+import com.d3c0ix.guard.network.BackendProfile
+import com.d3c0ix.guard.network.CloudHashLookup
+import com.d3c0ix.guard.privilege.PrivilegeManager
 import com.d3c0ix.guard.triage.TriageResult
 import com.d3c0ix.guard.triage.TriageVerdict
 import com.d3c0ix.guard.ui.GuardTab
@@ -59,7 +66,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 val uiState by viewModel.state.collectAsStateWithLifecycle()
-                GuardApp(uiState = uiState, viewModel = viewModel)
+                val history by viewModel.historyFeed.collectAsStateWithLifecycle()
+                GuardApp(uiState = uiState, history = history, viewModel = viewModel)
             }
         }
     }
@@ -73,12 +81,12 @@ class MainActivity : ComponentActivity() {
         if (intent == null) return
         when (intent.action) {
             Intent.ACTION_VIEW -> {
-                intent.dataString?.let { viewModel.triageAndRedirectUrl(it) }
+                intent.dataString?.let { viewModel.triageUrl(it) }
             }
             Intent.ACTION_SEND -> {
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT)
                 if (!text.isNullOrBlank() && (text.startsWith("http://") || text.startsWith("https://"))) {
-                    viewModel.triageAndRedirectUrl(text)
+                    viewModel.triageUrl(text)
                 }
             }
         }
@@ -87,7 +95,11 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun GuardApp(uiState: GuardUiState, viewModel: GuardViewModel) {
+fun GuardApp(
+    uiState: GuardUiState,
+    history: List<ScanHistoryEntity>,
+    viewModel: GuardViewModel,
+) {
     val context = LocalContext.current
     val apkPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
@@ -98,10 +110,38 @@ fun GuardApp(uiState: GuardUiState, viewModel: GuardViewModel) {
         }
     }
 
+    if (uiState.showConsentDialog && uiState.pendingConsent != null) {
+        val pending = uiState.pendingConsent
+        AlertDialog(
+            onDismissRequest = viewModel::dismissConsentDialog,
+            title = { Text("Per-File Upload Consent") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("File: ${pending.filename}", fontWeight = FontWeight.SemiBold)
+                    Text("Size: ${pending.sizeBytes} bytes")
+                    Text("SHA-256: ${pending.sha256}", fontFamily = FontFamily.Monospace)
+                    Text("Destination: ${uiState.backendUrl}/apks/upload")
+                    Text("Scope: Isolated static AXML/DEX analysis; dynamic sandbox only when available.")
+                    Text("Retention: Stored in encrypted/quarantined backend storage; you may request deletion.")
+                }
+            },
+            confirmButton = {
+                Button(onClick = viewModel::confirmAndUploadPendingApk) {
+                    Text("Consent & Upload")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissConsentDialog) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     Scaffold(
         topBar = {
             Column {
-                TopAppBar(title = { Text("D3c0ix Guard — Tier 0") })
+                TopAppBar(title = { Text("D3c0ix Guard") })
                 ScrollableTabRow(selectedTabIndex = uiState.activeTab.ordinal) {
                     GuardTab.entries.forEach { tab ->
                         Tab(
@@ -130,29 +170,43 @@ fun GuardApp(uiState: GuardUiState, viewModel: GuardViewModel) {
             when (uiState.activeTab) {
                 GuardTab.HOME -> HomeScreen(
                     uiState = uiState,
+                    onProfileSelect = viewModel::selectProfile,
                     onUrlChange = viewModel::updateUrlInput,
                     onBackendChange = viewModel::updateBackendUrl,
-                    onInspectUrl = { viewModel.triageAndRedirectUrl(uiState.urlInput) },
+                    onInspectUrl = { viewModel.triageUrl(uiState.urlInput) },
                     onPickApk = { apkPicker.launch(arrayOf("application/vnd.android.package-archive", "*/*")) },
                 )
                 GuardTab.FEED -> FeedScreen(
-                    items = uiState.feed,
-                    onSelect = { res ->
-                        viewModel.triageAndRedirectUrl(res.targetLabel)
-                    },
+                    items = history,
+                    onSelect = viewModel::selectHistoryItem,
                 )
                 GuardTab.DETAIL -> DetailScreen(
                     result = uiState.selectedResult,
-                    hashKnown = uiState.hashKnownInCloud,
+                    hashLookup = uiState.hashLookup,
                     onRedirectLink = { url -> viewModel.sendLinkToDecoyTwin(url) },
-                    onConsentUploadApk = viewModel::uploadPendingApkWithConsent,
+                    onRequestConsentUpload = viewModel::requestApkConsentDialog,
                 )
                 GuardTab.LIVE_VIEW -> LiveViewScreen(uiState = uiState)
+                GuardTab.DIAGNOSTICS -> DiagnosticsScreen(
+                    uiState = uiState,
+                    onRunDiagnostics = viewModel::runDiagnostics,
+                )
                 GuardTab.PRIVILEGE_AND_LIMITS -> PrivilegeAndLimitsScreen(
                     selectedPkg = uiState.selectedResult?.targetLabel,
                     onGuidedUninstall = { pkg ->
-                        val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg"))
-                        context.startActivity(intent)
+                        if (!PrivilegeManager.isTargetPackageAllowed(pkg)) {
+                            Toast.makeText(context, "Refused: protected or invalid package", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val installed = runCatching {
+                                context.packageManager.getPackageInfo(pkg, 0)
+                                true
+                            }.getOrDefault(false)
+                            if (!installed) {
+                                Toast.makeText(context, "Package $pkg is not installed on this device", Toast.LENGTH_SHORT).show()
+                            } else {
+                                context.startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg")))
+                            }
+                        }
                     },
                 )
             }
@@ -163,29 +217,45 @@ fun GuardApp(uiState: GuardUiState, viewModel: GuardViewModel) {
 @Composable
 private fun HomeScreen(
     uiState: GuardUiState,
+    onProfileSelect: (BackendProfile) -> Unit,
     onUrlChange: (String) -> Unit,
     onBackendChange: (String) -> Unit,
     onInspectUrl: () -> Unit,
     onPickApk: () -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("Backend Profile:", fontWeight = FontWeight.SemiBold)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            BackendProfile.entries.take(2).forEach { p ->
+                OutlinedButton(onClick = { onProfileSelect(p) }) {
+                    Text(if (p == uiState.backendProfile) "✓ ${p.name}" else p.name)
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            BackendProfile.entries.drop(2).forEach { p ->
+                OutlinedButton(onClick = { onProfileSelect(p) }) {
+                    Text(if (p == uiState.backendProfile) "✓ ${p.name}" else p.name)
+                }
+            }
+        }
         OutlinedTextField(
             value = uiState.backendUrl,
             onValueChange = onBackendChange,
-            label = { Text("Decoy Twin API URL") },
+            label = { Text("Decoy Twin API URL (${uiState.backendProfile.label})") },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
         )
         OutlinedTextField(
             value = uiState.urlInput,
             onValueChange = onUrlChange,
-            label = { Text("Check suspicious URL (blocked locally if risky)") },
+            label = { Text("Check suspicious URL (local offline triage first)") },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = onInspectUrl, enabled = !uiState.isBusy) {
-                Text("Triage & Redirect Link")
+                Text("Triage URL")
             }
             OutlinedButton(onClick = onPickApk, enabled = !uiState.isBusy) {
                 Text("Scan Local APK")
@@ -195,22 +265,25 @@ private fun HomeScreen(
 }
 
 @Composable
-private fun FeedScreen(items: List<TriageResult>, onSelect: (TriageResult) -> Unit) {
+private fun FeedScreen(items: List<ScanHistoryEntity>, onSelect: (ScanHistoryEntity) -> Unit) {
     if (items.isEmpty()) {
-        Text("No URL or APK scans recorded yet.")
+        Text("No URL or APK scans recorded in Room history yet.")
         return
     }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(items) { item ->
+        items(items, key = { it.scanId }) { item ->
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { onSelect(item) },
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
-                    Text("${item.verdict} (${item.riskScore}/100) — ${item.targetType.uppercase()}", fontWeight = FontWeight.Bold)
-                    Text(item.targetLabel, fontFamily = FontFamily.Monospace)
-                    Text("Triage: ${item.durationMs} ms", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "${item.localVerdict} (${item.riskScore}/100) — ${item.targetType.uppercase()}",
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(item.target, fontFamily = FontFamily.Monospace)
+                    Text("Status: ${item.status}", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -220,9 +293,9 @@ private fun FeedScreen(items: List<TriageResult>, onSelect: (TriageResult) -> Un
 @Composable
 private fun DetailScreen(
     result: TriageResult?,
-    hashKnown: Boolean?,
+    hashLookup: CloudHashLookup?,
     onRedirectLink: (String) -> Unit,
-    onConsentUploadApk: () -> Unit,
+    onRequestConsentUpload: () -> Unit,
 ) {
     if (result == null) {
         Text("Run a URL or APK scan first.")
@@ -241,7 +314,7 @@ private fun DetailScreen(
                 Text(result.targetLabel, fontFamily = FontFamily.Monospace)
             }
         }
-        Text("Evidence:", fontWeight = FontWeight.SemiBold)
+        Text("Local Evidence:", fontWeight = FontWeight.SemiBold)
         result.evidence.forEach { Text("• $it") }
         if (result.attckTechniques.isNotEmpty()) {
             Text("ATT&CK Mobile:", fontWeight = FontWeight.SemiBold)
@@ -249,13 +322,19 @@ private fun DetailScreen(
         }
         if (result.targetType == "url") {
             Button(onClick = { onRedirectLink(result.targetLabel) }) {
-                Text("Open in Cloud Decoy Twin")
+                Text("Open in Cloud Decoy Browser")
             }
         } else {
             Text("SHA-256: ${result.sha256 ?: "—"}", fontFamily = FontFamily.Monospace)
-            Text("Hash-first cloud status: ${hashKnown?.let { if (it) "Known" else "Unknown" } ?: "Checking..."}")
-            Button(onClick = onConsentUploadApk) {
-                Text("Consent & Upload APK to Decoy Twin")
+            Text(
+                "Cloud hash status: " + when {
+                    hashLookup == null -> "Checking..."
+                    hashLookup.known -> "Known (${hashLookup.latestStatus ?: "recorded"})"
+                    else -> "Unknown"
+                }
+            )
+            Button(onClick = onRequestConsentUpload) {
+                Text("Review Consent & Upload APK")
             }
         }
     }
@@ -266,7 +345,7 @@ private fun LiveViewScreen(uiState: GuardUiState) {
     val inspection = uiState.cloudLinkInspection
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (inspection == null) {
-            Text("No active Decoy Twin browser session.")
+            Text("No active Cloud Decoy Browser session.")
             return
         }
         Text("Session: ${inspection.sessionId}", fontFamily = FontFamily.Monospace)
@@ -286,15 +365,39 @@ private fun LiveViewScreen(uiState: GuardUiState) {
 }
 
 @Composable
+private fun DiagnosticsScreen(
+    uiState: GuardUiState,
+    onRunDiagnostics: () -> Unit,
+) {
+    val diag = uiState.diagnostic
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Backend Connection Diagnostics", fontWeight = FontWeight.Bold)
+        Text("Profile: ${uiState.backendProfile.label}")
+        Text("Base URL: ${uiState.backendUrl}", fontFamily = FontFamily.Monospace)
+        Button(onClick = onRunDiagnostics, enabled = !uiState.isBusy) {
+            Text("Test /health Connection")
+        }
+        if (diag != null) {
+            Text("Reachable: ${diag.reachable}")
+            Text("TLS Active: ${diag.tlsActive}")
+            Text("Error Category: ${diag.errorCategory}")
+            Text("Detail: ${diag.detail}")
+        }
+    }
+}
+
+@Composable
 private fun PrivilegeAndLimitsScreen(
     selectedPkg: String?,
     onGuidedUninstall: (String) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Privilege Tiers & Honest Android Limits", fontWeight = FontWeight.Bold)
-        Text("• Tier 0 (Active): On-device AXML/DEX triage, link/APK redirect, guided uninstall.")
-        Text("• Tier 1 (Shizuku/ADB): Suspend, force-stop, permission revoke (planned P3).")
-        Text("• Tier 2 (Device Owner) / Tier 3 (Root): Silent uninstall / eBPF (planned P3).")
+    val context = LocalContext.current
+    val probes = PrivilegeManager.probeTiers(context)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Device Privilege Status & Honest Limits", fontWeight = FontWeight.Bold)
+        probes.forEach { p ->
+            Text("• Tier ${p.tier.level}: ${if (p.available) "AVAILABLE" else "UNAVAILABLE"} — ${p.detail}")
+        }
         Text("Stock Android cannot silently uninstall or migrate another app's running process; samples are analysed in the isolated cloud Decoy Twin.")
         if (!selectedPkg.isNullOrBlank() && !selectedPkg.startsWith("http")) {
             Button(onClick = { onGuidedUninstall(selectedPkg) }) {
@@ -303,4 +406,3 @@ private fun PrivilegeAndLimitsScreen(
         }
     }
 }
-

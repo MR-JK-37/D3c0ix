@@ -23,9 +23,25 @@ data class CloudLinkInspection(
 )
 
 data class CloudApkUploadResult(
+    val sampleId: String,
+    val jobId: String,
     val sessionId: String,
     val sha256: String,
     val status: String,
+    val duplicate: Boolean,
+)
+
+data class CloudJobStatus(
+    val jobId: String,
+    val status: String,
+    val errorDetail: String,
+    val indicators: List<String>,
+)
+
+data class CloudHashLookup(
+    val known: Boolean,
+    val latestJobId: String?,
+    val latestStatus: String?,
 )
 
 class DecoyApiClient(
@@ -36,15 +52,93 @@ class DecoyApiClient(
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    suspend fun lookupHash(sha256: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun checkHealth(profile: BackendProfile): ConnectionDiagnostic = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val tls = baseUrl.startsWith("https://")
+        val req = Request.Builder()
+            .url("${baseUrl.trimEnd('/')}/health")
+            .get()
+            .build()
+        try {
+            http.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    ConnectionDiagnostic(
+                        baseUrl = baseUrl,
+                        profile = profile,
+                        reachable = true,
+                        tlsActive = tls,
+                        errorCategory = "NONE",
+                        detail = "HTTP ${resp.code} OK",
+                        checkedAtMs = now,
+                    )
+                } else {
+                    ConnectionDiagnostic(
+                        baseUrl = baseUrl,
+                        profile = profile,
+                        reachable = false,
+                        tlsActive = tls,
+                        errorCategory = DiagnosticClassifier.classifyHttpStatus(resp.code),
+                        detail = "Backend returned HTTP ${resp.code}",
+                        checkedAtMs = now,
+                    )
+                }
+            }
+        } catch (t: Throwable) {
+            val (cat, msg) = DiagnosticClassifier.classifyThrowable(t)
+            ConnectionDiagnostic(
+                baseUrl = baseUrl,
+                profile = profile,
+                reachable = false,
+                tlsActive = tls,
+                errorCategory = cat,
+                detail = msg,
+                checkedAtMs = now,
+            )
+        }
+    }
+
+    suspend fun lookupHash(sha256: String): CloudHashLookup = withContext(Dispatchers.IO) {
         val req = Request.Builder()
             .url("${baseUrl.trimEnd('/')}/hashes/$sha256")
             .get()
             .build()
         http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return@withContext false
+            if (!resp.isSuccessful) return@withContext CloudHashLookup(false, null, null)
             val json = JSONObject(resp.body?.string() ?: "{}")
-            json.optBoolean("known", false)
+            CloudHashLookup(
+                known = json.optBoolean("known", false),
+                latestJobId = json.optString("latest_job_id").takeIf { it.isNotEmpty() },
+                latestStatus = json.optString("latest_status").takeIf { it.isNotEmpty() },
+            )
+        }
+    }
+
+    suspend fun pollJobStatus(jobId: String): CloudJobStatus = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("${baseUrl.trimEnd('/')}/jobs/$jobId")
+            .get()
+            .build()
+        http.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string() ?: "{}"
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("Job lookup failed (${resp.code})")
+            }
+            val json = JSONObject(raw)
+            val staticObj = json.optJSONObject("static_result")
+            val indArr = staticObj?.optJSONArray("indicators")
+            val indicators = buildList {
+                if (indArr != null) {
+                    for (i in 0 until indArr.length()) {
+                        add(indArr.optString(i))
+                    }
+                }
+            }
+            CloudJobStatus(
+                jobId = json.getString("job_id"),
+                status = json.getString("status"),
+                errorDetail = json.optString("error_detail", ""),
+                indicators = indicators,
+            )
         }
     }
 
@@ -106,9 +200,12 @@ class DecoyApiClient(
             }
             val json = JSONObject(raw)
             CloudApkUploadResult(
+                sampleId = json.getString("sample_id"),
+                jobId = json.getString("job_id"),
                 sessionId = json.getString("session_id"),
                 sha256 = json.getString("sha256"),
                 status = json.getString("status"),
+                duplicate = json.optBoolean("duplicate", false),
             )
         }
     }

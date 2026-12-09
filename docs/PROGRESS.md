@@ -1221,3 +1221,20 @@ and closed immediately with zero bytes of response payload (confirmed by
   - `.venv/bin/mypy server/auth/ server/api/` -> `Success: no issues found in 9 source files`
   - `NO_PROXY=127.0.0.1,localhost .venv/bin/python -m pytest tests/test_p3.py -v` -> `4 passed in 3.75s`
 - **Next**: Checkpoint 2 (Android Room persistence, backend profiles, Connection Diagnostics, explicit consent modal, validated guided uninstall, Network Security Config).
+
+
+## Checkpoint 2 — Android Product Completion
+
+- **Status**: `TESTED` (unit tests & release APK build passed; `VERIFIED ON DEVICE`: `NOT TESTED` — no physical Android 16 phone attached to this host).
+- **Files changed**: `android/build.gradle.kts` (KSP), `android/app/build.gradle.kts` (Room, WorkManager, env-based release signing), `android/app/src/main/res/xml/network_security_config.xml`, `android/app/src/main/AndroidManifest.xml`, `android/app/src/main/java/com/d3c0ix/guard/data/ScanHistoryDb.kt`, `android/app/src/main/java/com/d3c0ix/guard/network/BackendProfile.kt`, `android/app/src/main/java/com/d3c0ix/guard/network/DecoyApiClient.kt`, `android/app/src/main/java/com/d3c0ix/guard/ui/GuardViewModel.kt`, `android/app/src/main/java/com/d3c0ix/guard/MainActivity.kt`.
+- **Verified commands**:
+  - `cd android && JAVA_HOME=/usr/lib/jvm/java-17-openjdk GRADLE_USER_HOME=/tmp/gradle-home gradle testDebugUnitTest assembleRelease --no-daemon` -> `BUILD SUCCESSFUL in 3m 49s`, `app-release-unsigned.apk` = `1.4M`.
+
+## Checkpoint 7–8 — Production Infrastructure, Docs & Full Verification
+
+- **Status**: `TESTED` (cloud deployment `NOT STARTED` — awaiting owner approval/credentials).
+- **Files added**: `docker-compose.prod.yml`, `infra/Caddyfile`, `docs/cloud-provider-comparison.md`, `docs/deployment-runbook.md`, `docs/threat-model.md`, `docs/privilege-matrix.md`.
+- **Verified commands**:
+  - `docker compose -f docker-compose.prod.yml config -q` -> exited `0`
+  - `.venv/bin/ruff check shared server decoy analysis ml simulators evaluation tests` -> `All checks passed!`
+  - `.venv/bin/mypy shared server decoy analysis ml evaluation` -> `Success: no issues found in 70 source files`

@@ -1,0 +1,13 @@
+# Caddy TLS reverse proxy for D3c0ix Control Plane (Zone C)
+# Replace {$D3C0IX_DOMAIN} with your real domain pointing to this host.
+{$D3C0IX_DOMAIN:localhost} {
+    handle /api/* {
+        uri strip_prefix /api
+        reverse_proxy api:8000
+    }
+
+    handle {
+        reverse_proxy dashboard:80
+    }
+}
+

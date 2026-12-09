@@ -1,49 +1,88 @@
 package com.d3c0ix.guard.ui
 
+import android.app.Application
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
-import androidx.lifecycle.ViewModel
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.d3c0ix.guard.data.GuardDatabase
+import com.d3c0ix.guard.data.ScanHistoryEntity
+import com.d3c0ix.guard.network.BackendProfile
+import com.d3c0ix.guard.network.CloudHashLookup
 import com.d3c0ix.guard.network.CloudLinkInspection
+import com.d3c0ix.guard.network.ConnectionDiagnostic
 import com.d3c0ix.guard.network.DecoyApiClient
 import com.d3c0ix.guard.parser.ApkInspector
 import com.d3c0ix.guard.triage.OnDeviceTriageEngine
 import com.d3c0ix.guard.triage.TriageResult
 import com.d3c0ix.guard.triage.TriageVerdict
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import okhttp3.WebSocket
+import java.util.UUID
 
 enum class GuardTab {
     HOME,
     FEED,
     DETAIL,
     LIVE_VIEW,
+    DIAGNOSTICS,
     PRIVILEGE_AND_LIMITS,
 }
 
+data class PendingApkConsent(
+    val scanId: String,
+    val filename: String,
+    val sizeBytes: Long,
+    val sha256: String,
+    val bytes: ByteArray,
+)
+
 data class GuardUiState(
     val activeTab: GuardTab = GuardTab.HOME,
-    val backendUrl: String = "http://10.0.2.2:8000",
+    val backendProfile: BackendProfile = BackendProfile.USB_ADB_REVERSE,
+    val backendUrl: String = BackendProfile.USB_ADB_REVERSE.defaultUrl,
     val urlInput: String = "",
-    val feed: List<TriageResult> = emptyList(),
     val selectedResult: TriageResult? = null,
-    val pendingApkBytes: ByteArray? = null,
-    val pendingApkName: String? = null,
-    val hashKnownInCloud: Boolean? = null,
+    val selectedScanId: String? = null,
+    val pendingConsent: PendingApkConsent? = null,
+    val showConsentDialog: Boolean = false,
+    val hashLookup: CloudHashLookup? = null,
     val cloudLinkInspection: CloudLinkInspection? = null,
     val liveFrameBitmap: Bitmap? = null,
-    val statusMessage: String = "Ready — Tier 0 on-device triage active (<300 ms).",
+    val diagnostic: ConnectionDiagnostic? = null,
+    val statusMessage: String = "Ready — Tier 0 offline-capable triage active (<300 ms).",
     val isBusy: Boolean = false,
 )
 
-class GuardViewModel : ViewModel() {
-    private val _state = MutableStateFlow(GuardUiState())
+class GuardViewModel(app: Application) : AndroidViewModel(app) {
+    private val prefs = app.getSharedPreferences("d3c0ix_prefs", Context.MODE_PRIVATE)
+    private val dao = GuardDatabase.getInstance(app).scanHistoryDao()
+
+    private val initialProfile = runCatching {
+        BackendProfile.valueOf(
+            prefs.getString("backend_profile", BackendProfile.USB_ADB_REVERSE.name)
+                ?: BackendProfile.USB_ADB_REVERSE.name
+        )
+    }.getOrDefault(BackendProfile.USB_ADB_REVERSE)
+    private val initialUrl = prefs.getString("backend_url", initialProfile.defaultUrl)
+        ?: initialProfile.defaultUrl
+
+    private val _state = MutableStateFlow(
+        GuardUiState(backendProfile = initialProfile, backendUrl = initialUrl)
+    )
     val state: StateFlow<GuardUiState> = _state.asStateFlow()
+
+    val historyFeed: StateFlow<List<ScanHistoryEntity>> = dao.observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private var activeWs: WebSocket? = null
 
@@ -51,50 +90,124 @@ class GuardViewModel : ViewModel() {
         _state.update { it.copy(activeTab = tab) }
     }
 
+    fun selectProfile(profile: BackendProfile) {
+        prefs.edit()
+            .putString("backend_profile", profile.name)
+            .putString("backend_url", profile.defaultUrl)
+            .apply()
+        _state.update {
+            it.copy(
+                backendProfile = profile,
+                backendUrl = profile.defaultUrl,
+                statusMessage = "Switched backend profile to ${profile.label}",
+            )
+        }
+    }
+
     fun updateUrlInput(url: String) {
         _state.update { it.copy(urlInput = url) }
     }
 
     fun updateBackendUrl(url: String) {
+        prefs.edit().putString("backend_url", url).apply()
         _state.update { it.copy(backendUrl = url) }
     }
 
-    fun triageAndRedirectUrl(url: String) {
+    fun runDiagnostics() {
+        val client = DecoyApiClient(_state.value.backendUrl)
+        val profile = _state.value.backendProfile
+        _state.update { it.copy(isBusy = true, statusMessage = "Testing backend connection...") }
+        viewModelScope.launch {
+            val diag = client.checkHealth(profile)
+            _state.update {
+                it.copy(
+                    isBusy = false,
+                    diagnostic = diag,
+                    statusMessage = if (diag.reachable) {
+                        "Backend reachable (${diag.detail})"
+                    } else {
+                        "Backend unreachable [${diag.errorCategory}]: ${diag.detail}"
+                    },
+                )
+            }
+        }
+    }
+
+    fun triageUrl(url: String) {
         val trimmed = url.trim()
         if (trimmed.isEmpty()) return
         val triage = OnDeviceTriageEngine.triageUrl(trimmed)
+        val scanId = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        val localStatus = if (triage.verdict == TriageVerdict.BENIGN) {
+            "assessed_locally_benign"
+        } else {
+            "blocked_awaiting_cloud_decision"
+        }
+
+        viewModelScope.launch {
+            dao.upsert(
+                ScanHistoryEntity(
+                    scanId = scanId,
+                    target = trimmed,
+                    targetType = "url",
+                    sha256 = null,
+                    localVerdict = triage.verdict.name,
+                    cloudVerdict = null,
+                    localEvidence = triage.evidence.joinToString("; "),
+                    cloudEvidence = null,
+                    riskScore = triage.riskScore,
+                    confidence = triage.confidence,
+                    jobId = null,
+                    sessionId = null,
+                    status = localStatus,
+                    createdTsMs = now,
+                    updatedTsMs = now,
+                )
+            )
+        }
+
         _state.update {
             it.copy(
                 urlInput = trimmed,
-                feed = listOf(triage) + it.feed,
                 selectedResult = triage,
+                selectedScanId = scanId,
                 activeTab = GuardTab.DETAIL,
                 statusMessage = if (triage.verdict == TriageVerdict.BENIGN) {
-                    "Local triage BENIGN in ${triage.durationMs} ms."
+                    "Assessed locally as BENIGN in ${triage.durationMs} ms — not submitted to cloud."
                 } else {
-                    "Blocked locally (${triage.verdict}) in ${triage.durationMs} ms — redirecting to Decoy Twin."
+                    "Blocked locally (${triage.verdict}) in ${triage.durationMs} ms. Tap 'Open in Cloud Decoy Browser' to inspect."
                 },
             )
-        }
-        if (triage.verdict != TriageVerdict.BENIGN) {
-            sendLinkToDecoyTwin(trimmed)
         }
     }
 
     fun sendLinkToDecoyTwin(url: String) {
         val client = DecoyApiClient(_state.value.backendUrl)
-        _state.update { it.copy(isBusy = true, statusMessage = "Opening link in isolated Decoy Twin...") }
+        val scanId = _state.value.selectedScanId
+        _state.update { it.copy(isBusy = true, statusMessage = "Submitting URL to isolated Decoy Browser...") }
         viewModelScope.launch {
             runCatching { client.submitLinkToDecoy(url) }
                 .onSuccess { inspection ->
                     val bmp = inspection.lastFrameB64?.let(::decodeBase64Bitmap)
+                    if (scanId != null) {
+                        dao.updateCloudResult(
+                            scanId = scanId,
+                            status = "cloud_inspected",
+                            cloudVerdict = if (inspection.loginFormDetected) "phishing_login_form" else "inspected",
+                            cloudEvidence = "title=${inspection.title}; final=${inspection.finalUrl}",
+                            jobId = null,
+                            sessionId = inspection.sessionId,
+                            updatedTsMs = System.currentTimeMillis(),
+                        )
+                    }
                     _state.update {
                         it.copy(
                             isBusy = false,
                             cloudLinkInspection = inspection,
                             liveFrameBitmap = bmp ?: it.liveFrameBitmap,
                             activeTab = GuardTab.LIVE_VIEW,
-                            statusMessage = "Decoy Twin session ${inspection.sessionId.take(8)} active.",
+                            statusMessage = "Decoy Browser session ${inspection.sessionId.take(8)} active.",
                         )
                     }
                     subscribeToScreencast(client, inspection.sessionId)
@@ -103,7 +216,7 @@ class GuardViewModel : ViewModel() {
                     _state.update {
                         it.copy(
                             isBusy = false,
-                            statusMessage = "Decoy Twin unreachable: ${err.message}",
+                            statusMessage = "Cloud Decoy Browser unavailable: ${err.message}",
                         )
                     }
                 }
@@ -113,53 +226,165 @@ class GuardViewModel : ViewModel() {
     fun triageApkBytes(filename: String, bytes: ByteArray) {
         val features = ApkInspector.inspectBytes(bytes)
         val triage = OnDeviceTriageEngine.triageApk(features, filename)
-        _state.update {
-            it.copy(
-                feed = listOf(triage) + it.feed,
-                selectedResult = triage,
-                pendingApkBytes = bytes,
-                pendingApkName = filename,
-                hashKnownInCloud = null,
-                activeTab = GuardTab.DETAIL,
-                statusMessage = "APK triaged locally in ${triage.durationMs} ms (${triage.verdict}). Checking hash-first...",
+        val scanId = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        val pending = PendingApkConsent(
+            scanId = scanId,
+            filename = filename,
+            sizeBytes = bytes.size.toLong(),
+            sha256 = features.sha256,
+            bytes = bytes,
+        )
+
+        viewModelScope.launch {
+            dao.upsert(
+                ScanHistoryEntity(
+                    scanId = scanId,
+                    target = triage.targetLabel,
+                    targetType = "apk",
+                    sha256 = features.sha256,
+                    localVerdict = triage.verdict.name,
+                    cloudVerdict = null,
+                    localEvidence = triage.evidence.joinToString("; "),
+                    cloudEvidence = null,
+                    riskScore = triage.riskScore,
+                    confidence = triage.confidence,
+                    jobId = null,
+                    sessionId = null,
+                    status = "awaiting_consent",
+                    createdTsMs = now,
+                    updatedTsMs = now,
+                )
             )
         }
+
+        _state.update {
+            it.copy(
+                selectedResult = triage,
+                selectedScanId = scanId,
+                pendingConsent = pending,
+                showConsentDialog = false,
+                hashLookup = null,
+                activeTab = GuardTab.DETAIL,
+                statusMessage = "APK triaged locally in ${triage.durationMs} ms (${triage.verdict}). Checking cloud hash registry...",
+            )
+        }
+
         val client = DecoyApiClient(_state.value.backendUrl)
         viewModelScope.launch {
-            val known = runCatching { client.lookupHash(features.sha256) }.getOrDefault(false)
+            val lookup = runCatching { client.lookupHash(features.sha256) }
+                .getOrDefault(CloudHashLookup(false, null, null))
             _state.update {
                 it.copy(
-                    hashKnownInCloud = known,
-                    statusMessage = if (known) {
-                        "SHA-256 already known in Decoy Twin — no upload needed."
+                    hashLookup = lookup,
+                    statusMessage = if (lookup.known) {
+                        "SHA-256 already known in cloud registry (${lookup.latestStatus ?: "recorded"})."
                     } else {
-                        "Hash unknown. Per-file consent required to upload APK to Decoy Twin."
+                        "Hash unknown. Explicit per-file consent required before upload."
                     },
                 )
             }
         }
     }
 
-    fun uploadPendingApkWithConsent() {
-        val bytes = _state.value.pendingApkBytes ?: return
-        val name = _state.value.pendingApkName ?: "sample.apk"
+    fun requestApkConsentDialog() {
+        if (_state.value.pendingConsent != null) {
+            _state.update { it.copy(showConsentDialog = true) }
+        }
+    }
+
+    fun dismissConsentDialog() {
+        _state.update { it.copy(showConsentDialog = false, statusMessage = "Upload cancelled — APK kept local only.") }
+    }
+
+    fun confirmAndUploadPendingApk() {
+        val pending = _state.value.pendingConsent ?: return
         val client = DecoyApiClient(_state.value.backendUrl)
-        _state.update { it.copy(isBusy = true, statusMessage = "Uploading APK with explicit user consent...") }
+        _state.update {
+            it.copy(
+                showConsentDialog = false,
+                isBusy = true,
+                statusMessage = "Uploading ${pending.filename} with explicit user consent...",
+            )
+        }
         viewModelScope.launch {
-            runCatching { client.uploadApkWithConsent(name, bytes, consentGranted = true) }
+            runCatching { client.uploadApkWithConsent(pending.filename, pending.bytes, consentGranted = true) }
                 .onSuccess { res ->
+                    dao.updateCloudResult(
+                        scanId = pending.scanId,
+                        status = res.status,
+                        cloudVerdict = null,
+                        cloudEvidence = null,
+                        jobId = res.jobId,
+                        sessionId = res.sessionId,
+                        updatedTsMs = System.currentTimeMillis(),
+                    )
                     _state.update {
                         it.copy(
-                            isBusy = false,
-                            statusMessage = "Uploaded to Decoy Twin (${res.status}, session=${res.sessionId.take(8)}).",
+                            statusMessage = "Job ${res.jobId.take(8)} status: ${res.status}. Polling analysis...",
                         )
                     }
+                    pollAnalysisJob(client, pending.scanId, res.jobId, res.sessionId)
                 }
                 .onFailure { err ->
                     _state.update {
                         it.copy(isBusy = false, statusMessage = "APK upload failed: ${err.message}")
                     }
                 }
+        }
+    }
+
+    private suspend fun pollAnalysisJob(
+        client: DecoyApiClient,
+        scanId: String,
+        jobId: String,
+        sessionId: String,
+    ) {
+        for (attempt in 0 until 15) {
+            delay(1500)
+            val job = runCatching { client.pollJobStatus(jobId) }.getOrNull() ?: continue
+            dao.updateCloudResult(
+                scanId = scanId,
+                status = job.status,
+                cloudVerdict = if (job.status == "completed") "static_analyzed" else null,
+                cloudEvidence = job.indicators.joinToString("; ").ifEmpty { job.errorDetail },
+                jobId = jobId,
+                sessionId = sessionId,
+                updatedTsMs = System.currentTimeMillis(),
+            )
+            if (job.status in setOf("completed", "failed", "skipped_sandbox_unavailable")) {
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        statusMessage = "Cloud job ${job.jobId.take(8)} ${job.status}: ${job.indicators.joinToString(", ").ifEmpty { "done" }}",
+                    )
+                }
+                return
+            }
+        }
+        _state.update { it.copy(isBusy = false, statusMessage = "Job $jobId still running in background.") }
+    }
+
+    fun selectHistoryItem(item: ScanHistoryEntity) {
+        val verdict = runCatching { TriageVerdict.valueOf(item.localVerdict) }
+            .getOrDefault(TriageVerdict.SUSPICIOUS)
+        val res = TriageResult(
+            targetLabel = item.target,
+            targetType = item.targetType,
+            verdict = verdict,
+            riskScore = item.riskScore,
+            confidence = item.confidence,
+            evidence = item.localEvidence.split("; ").filter { it.isNotBlank() },
+            attckTechniques = emptyList(),
+            durationMs = 0L,
+            sha256 = item.sha256,
+        )
+        _state.update {
+            it.copy(
+                selectedResult = res,
+                selectedScanId = item.scanId,
+                activeTab = GuardTab.DETAIL,
+            )
         }
     }
 
@@ -188,4 +413,3 @@ class GuardViewModel : ViewModel() {
         super.onCleared()
     }
 }
-
