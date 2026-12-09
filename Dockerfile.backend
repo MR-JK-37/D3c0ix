@@ -1,0 +1,20 @@
+FROM python:3.12-slim
+
+WORKDIR /app
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+
+COPY pyproject.toml README.md alembic.ini ./
+COPY shared ./shared
+COPY server ./server
+COPY decoy ./decoy
+COPY analysis ./analysis
+COPY migrations ./migrations
+COPY simulators ./simulators
+COPY evaluation ./evaluation
+
+RUN pip install --upgrade pip && pip install . httpx
+
+EXPOSE 8000 8080 5037 5353 9999

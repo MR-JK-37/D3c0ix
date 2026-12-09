@@ -1,0 +1,197 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-decoix}
+      POSTGRES_DB: ${POSTGRES_DB:-decoix}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-decoix}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - backend
+
+  redis:
+    image: valkey/valkey:8-alpine
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - backend
+      - decoy_isolated
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-decoix}@postgres:5432/${POSTGRES_DB:-decoix}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - backend
+    restart: "no"
+
+  ingest:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: ["python", "-m", "server.ingest.consumer"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-decoix}@postgres:5432/${POSTGRES_DB:-decoix}
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    networks:
+      - backend
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: ["python", "-m", "server.worker"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-decoix}@postgres:5432/${POSTGRES_DB:-decoix}
+      ANALYSIS_INTERVAL_SECONDS: "5.0"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - backend
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: ["python", "-m", "server.api.app"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-decoix}@postgres:5432/${POSTGRES_DB:-decoix}
+      API_HOST: 0.0.0.0
+      API_PORT: "8000"
+      CORS_ORIGINS: http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - backend
+      - edge
+    restart: unless-stopped
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: dashboard/Dockerfile
+    ports:
+      - "127.0.0.1:3000:80"
+    depends_on:
+      - api
+    networks:
+      - edge
+    restart: unless-stopped
+
+  decoy_portal:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: ["python", "-m", "decoy.portal.app"]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      PORTAL_HOST: 0.0.0.0
+      PORTAL_PORT: "8080"
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      redis:
+        condition: service_healthy
+    mem_limit: 256m
+    cpus: 0.5
+    networks:
+      - decoy_isolated
+      - edge
+    restart: unless-stopped
+
+  decoy_adb:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: ["python", "-m", "decoy.adb.server"]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      ADB_HOST: 0.0.0.0
+      ADB_PORT: "5037"
+    ports:
+      - "127.0.0.1:15037:5037"
+    depends_on:
+      redis:
+        condition: service_healthy
+    mem_limit: 128m
+    cpus: 0.25
+    networks:
+      - decoy_isolated
+      - edge
+    restart: unless-stopped
+
+  decoy_dns:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: ["python", "-m", "decoy.dns.sinkhole"]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DNS_HOST: 0.0.0.0
+      DNS_PORT: "5353"
+    ports:
+      - "127.0.0.1:5353:5353/udp"
+    depends_on:
+      redis:
+        condition: service_healthy
+    mem_limit: 128m
+    cpus: 0.25
+    networks:
+      - decoy_isolated
+      - edge
+    restart: unless-stopped
+
+  decoy_tcp:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: ["python", "-m", "decoy.tcp_catchall.sniffer"]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      TCP_CATCHALL_HOST: 0.0.0.0
+      TCP_CATCHALL_PORT: "9999"
+    ports:
+      - "127.0.0.1:9999:9999"
+    depends_on:
+      redis:
+        condition: service_healthy
+    mem_limit: 128m
+    cpus: 0.25
+    networks:
+      - decoy_isolated
+      - edge
+    restart: unless-stopped
+
+networks:
+  decoy_isolated:
+    driver: bridge
+    internal: true
+  backend:
+    driver: bridge
+    internal: true
+  edge:
+    driver: bridge

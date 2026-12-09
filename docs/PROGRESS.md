@@ -787,23 +787,52 @@ UTF8 insert. Fixed in the simulator by not NUL-padding the banner it
 sends, rather than touching the decoy's own logging, since a real ADB
 client's CNXN banner is not NUL-padded either.)
 
+## Done (Phase 6)
+
+**FastAPI Read API, analysis worker, React dashboard, and Docker Compose stack**
+
+- `server/api/schemas.py` + `server/api/app.py` — async FastAPI Read API
+  matching `server/openapi.yaml`: `/health`, `/sessions`, `/sessions/enriched`,
+  `/sessions/{id}`, `/sessions/{id}/events`, `/sessions/{id}/risk`,
+  `/sessions/{id}/classification`, `/events/recent`, `/events/stream` (SSE live
+  telemetry), `/campaigns`, `/metrics/ps03`.
+- `server/worker.py` — background analysis worker (`run_analysis_cycle()`,
+  `run_worker_forever()`) running Phase 3 classification + Phase 4 campaign
+  clustering, novelty detection, and risk scoring on persisted sessions.
+- `dashboard/` — React 19 + TypeScript + Vite + TanStack Query SOC console:
+  Overview & Live Attack Feed (SSE + polling, honeytoken alarms, novelty
+  alerts, attack category & risk band distributions), Sessions & Timeline
+  Replay, Campaign Clusters (HDBSCAN), and Live PS03 Telemetry. Verified with
+  `tsc -b && vite build`.
+- `Dockerfile.backend`, `dashboard/Dockerfile`, `dashboard/nginx.conf`,
+  `docker-compose.yml`, and `infra/kill_switch.sh` — isolated `decoy_isolated`
+  and `backend` internal networks, resource-limited decoy services (`mem_limit`,
+  `cpus`), `migrate` init container (`alembic upgrade head`), and emergency
+  decoy kill switch. Validated with `docker compose config -q`.
+- `tests/test_api.py` + `tests/test_worker.py` — real Postgres integration
+  tests for all Read API endpoints and the analysis worker cycle.
+- `docs/ps03-traceability.md`, `docs/dependencies.md`, and `README.md` updated
+  to reflect P0 completion (PS03 items 1–8, end-to-end flow, and all 7
+  measurements).
+
+### Phase 6 verified commands
+
+- `.venv/bin/ruff check server/api/ server/worker.py tests/test_api.py tests/test_worker.py` -> `All checks passed!`
+- `NO_PROXY=127.0.0.1,localhost .venv/bin/python -m pytest tests/ -q` -> `64 passed, 3 warnings in 10.19s`
+- `cd dashboard && npm run build` -> `tsc -b && vite build` succeeded (`dist/` built in 3.84s)
+- `docker compose config -q` -> exited 0
+
 ## Next
 
-**Phase 6: dashboard + docker-compose (LAST phase of the planned P0 scope)**
+**P1–P3 (mobile & extended deception scope):**
 
-- React dashboard (`apps/web/`) presenting sessions, campaigns, risk
-  scores, and classifications — PS03 item 8, the only PS03 item still
-  NOT done (everything else — items 1-7, the end-to-end flow, and all 7
-  required measurements — is done as of Phase 5, see
-  `docs/ps03-traceability.md`).
-- `docker-compose.yml` wiring the decoys, ingest consumer, analysis
-  workers, FastAPI read API, Postgres, Redis/Valkey, and the dashboard
-  together for a one-command local/demo deployment.
-- Phase 4's risk-scoring band thresholds and novelty threshold are still
-  simple, undocumented-as-final defaults (see `analysis/risk/config.yaml`)
-  — Phase 5's real labelled simulator ground truth (`evaluation/runs/`,
-  `simulators/ground_truth.py`) now exists and could be used to calibrate
-  them, but that calibration itself is not yet done.
+- P1: Phishing browser (`decoy/phishing_browser`), remote-browser CDP
+  streaming, honey credentials, Android Guard client Tier 0 (`/android`).
+- P2: `honey_phone` (Redroid + Frida), C2 emulator (`decoy/c2`), static +
+  dynamic APK analysis, origin tracing, removal playbooks, STIX/Navigator
+  exports.
+- P3: Privilege tiers, response modes (`OBSERVE`/`CONTAIN`/`EVICT`), Ed25519
+  signed command channel, ML training on real datasets (`/ml`).
 
 ## Blocked
 

@@ -45,6 +45,22 @@ CATEGORY_PRIORITY: list[str] = [
 FALLBACK_CATEGORY = "abnormal_unknown"
 FALLBACK_CONFIDENCE = 0.3
 
+# Phase 6 addition: a session with zero rule matches is no longer
+# automatically "abnormal_unknown" — that collapsed every ordinary benign
+# session into the same bucket as genuinely-unexplained anomalies, which
+# made false-positive-rate measurement meaningless (every benign session
+# read as 100% flagged, since the classifier had no vocabulary for
+# "nothing happened here"). See `classify_session`'s docstring for the
+# full rule.
+BENIGN_CATEGORY = "benign"
+# Deliberately lower than a matched-rule confidence floor (0.5) but
+# higher than the FALLBACK_CONFIDENCE used for genuine unexplained
+# anomalies: "no rule fired AND the ML novelty detector also finds this
+# session statistically unremarkable" is a real, if modest, signal that
+# this session is ordinary — not a guess dressed up as a probability,
+# and not as weak as the catch-all's 0.3 either.
+BENIGN_CONFIDENCE = 0.6
+
 
 @dataclass
 class Classification:
@@ -62,7 +78,12 @@ def _category_priority_index(category: str) -> int:
         return len(CATEGORY_PRIORITY)
 
 
-def classify_session(session_id: str, rule_matches: list[RuleMatch]) -> Classification:
+def classify_session(
+    session_id: str,
+    rule_matches: list[RuleMatch],
+    *,
+    is_novel: bool | None = None,
+) -> Classification:
     """Pick the primary attack category for a session from its rule
     matches.
 
@@ -70,16 +91,49 @@ def classify_session(session_id: str, rule_matches: list[RuleMatch]) -> Classifi
     matches at the same top severity) are broken by `CATEGORY_PRIORITY`
     above. Confidence is a simple deterministic heuristic —
     `min(1.0, 0.5 + 0.1 * len(rule_matches))` for rule-matched sessions —
-    NOT a calibrated probability, since there is no trained model yet
-    (that's Phase 4). A session with zero rule matches falls back to
-    `abnormal_unknown` with a fixed confidence of 0.3: "we saw something
-    (the caller only calls this for sessions that have events) but no
-    rule explains it" — the P0, rule-engine-only novelty signal that the
-    real ML novelty detector (Phase 4) will refine.
+    NOT a calibrated probability, since there is no trained model yet.
+
+    **Zero rule matches (Phase 6 fix)**: before Phase 6, a session with
+    zero rule matches always became `abnormal_unknown`, with no distinct
+    "benign" verdict — every ordinary, nothing-happened session ended up
+    in the same bucket as a genuinely-unexplained anomaly, which made the
+    false-positive-rate measurement in `evaluation/metrics.py`
+    meaningless (it read 100% for ANY run, since every benign session got
+    a non-benign label by construction). The honest fix, keyed off
+    `is_novel` (the caller-supplied verdict from
+    `analysis/novelty/detector.py`'s `NoveltyResult.is_novel`, which the
+    pipeline now computes BEFORE classification — see
+    `analysis/classification/pipeline.py`):
+
+    - zero rule matches AND `is_novel is False` (the ML novelty detector,
+      fit on this run's own session baseline, finds this session
+      statistically unremarkable) -> `attack_category="benign"`,
+      confidence `BENIGN_CONFIDENCE` (0.6) — an honestly-described,
+      modest confidence: "no rule explains this, and it also doesn't
+      look unusual", not a calibrated probability.
+    - zero rule matches AND `is_novel is True` -> unchanged
+      `abnormal_unknown` behaviour: "no rule explains this AND it looks
+      statistically unusual" — the genuine PS03 item (6) "something
+      strange but no rule explains it" signal.
+    - zero rule matches AND `is_novel is None` (novelty wasn't computed
+      for this session — e.g. the very first classification run ever,
+      before any baseline exists to fit a novelty detector against; see
+      the pipeline's docstring for this documented bootstrapping
+      limitation) -> conservatively falls back to `abnormal_unknown`
+      rather than guessing "benign" with no baseline at all to compare
+      against.
     """
     evaluated_at_ts_ns = time.time_ns()
 
     if not rule_matches:
+        if is_novel is False:
+            return Classification(
+                session_id=session_id,
+                attack_category=BENIGN_CATEGORY,
+                confidence=BENIGN_CONFIDENCE,
+                matched_rule_ids=[],
+                evaluated_at_ts_ns=evaluated_at_ts_ns,
+            )
         return Classification(
             session_id=session_id,
             attack_category=FALLBACK_CATEGORY,

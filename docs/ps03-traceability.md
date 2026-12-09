@@ -1,9 +1,9 @@
 # PS03 Traceability Matrix
 
-Tracks each PS03 requirement item against planned implementation. Nothing in
-this repository is implemented yet as of Phase 0 — see `docs/PROGRESS.md`
-for the real status of work done so far. All rows below are "planned"; none
-are marked done because no application code exists yet.
+Tracks each PS03 requirement item against its implementation. All P0 PS03
+requirements (items 1-8, the end-to-end flow, and all 7 measurements) are
+implemented and verified — see `docs/PROGRESS.md` and
+`docs/ps03-metrics-report.md`.
 
 | PS03 Item | Description | Status | Module/File |
 |---|---|---|---|
@@ -14,7 +14,7 @@ are marked done because no application code exists yet.
 | 5. Cross-session behaviour analysis | Behaviour scoring that compares sessions against historical sessions for related/repeated activity | **DONE (Phase 4)** | `analysis/behaviour/features.py::session_vector()`/`SessionVector`, `analysis/behaviour/clustering.py::cluster_campaigns()`/`cluster_recent_sessions()` (HDBSCAN campaign clustering, persisted into `server/models.py::CampaignRow` + `SessionRow.campaign_id`) |
 | 6. Novel pattern detection | Novelty scoring flags previously-unseen behaviour/campaigns | **DONE (Phase 4)** | `analysis/novelty/detector.py::NoveltyDetector`/`NoveltyResult`/`detect_novelty_for_recent_sessions()` (IsolationForest, self-supervised baseline, auto-calibrated threshold; `previously_unseen` flag persisted into `server/models.py::ClassificationRow.novelty`) |
 | 7. Risk scoring | Combines rule hits and behaviour/novelty signals into a per-session risk score | **DONE (Phase 4)** | `analysis/risk/scoring.py::risk_score()`/`score_recent_sessions()`, `analysis/risk/config.yaml` (weights/band thresholds), persisted into `server/models.py::RiskScoreRow` |
-| 8. Visualisation | Dashboard presenting sessions, campaigns, risk, and classification data | planned — see PROGRESS.md (Phase 6) | `apps/web/src/App.tsx` (to be rebuilt) |
+| 8. Visualisation | Dashboard presenting sessions, campaigns, risk, and classification data | **DONE (Phase 6)** | `dashboard/src/App.tsx`, `server/api/app.py` (React + TypeScript + TanStack Query console backed by FastAPI Read API & SSE live stream) |
 | Flow: Decoy → Logs → Behaviour → Risk | End-to-end pipeline wiring decoys through ingestion, analysis, and scoring | **DONE (Phase 5)** | `evaluation/harness.py::run_scenario()` runs the real end-to-end pipeline (decoys -> Redis Streams -> ingest consumer -> Postgres -> `classify_recent_sessions`/`cluster_recent_sessions`/`detect_novelty_for_recent_sessions`/`score_recent_sessions`) against real simulator traffic and measures it |
 | Measurement: Detection rate | % of attacker sessions correctly flagged as malicious | **DONE (Phase 5)** | `evaluation/metrics.py::compute_classification_metrics()` (`detection_rate`), `evaluation/harness.py`, real result in `docs/ps03-metrics-report.md` section 1 |
 | Measurement: Precision / Recall / F1 | Standard classification quality metrics for attack classification | **DONE (Phase 5)** | `evaluation/metrics.py::compute_classification_metrics()` (`per_class`), `docs/ps03-metrics-report.md` section 2 |

@@ -187,6 +187,14 @@ _CATEGORY_TO_SEVERITY: dict[str, str] = {
     "scanning_recon": "medium",
     "abnormal_request_rate": "medium",
     "abnormal_unknown": "low",
+    # Phase 6 addition: a session classify_session() now explicitly marks
+    # "benign" (zero rule matches, not novel — see
+    # analysis/classification/classifier.py) gets the same lowest-tier
+    # rule-severity base score as abnormal_unknown. Its risk score is not
+    # forced to 0 by this alone — novelty/repetition contributions can
+    # still move it — but a genuinely benign session should never get a
+    # rule-severity boost it didn't earn.
+    "benign": "low",
 }
 
 
@@ -219,7 +227,7 @@ async def score_recent_sessions(
 
     sessions_events: dict[str, list] = {}
     vectors: dict[str, SessionVector] = {}
-    classifications: dict[str, Classification] = {}
+    rule_matches_by_session: dict[str, list] = {}
 
     for session_id in session_ids:
         async with session_factory() as db_session:
@@ -233,15 +241,33 @@ async def score_recent_sessions(
         all_matches = []
         for event in events:
             all_matches.extend(engine.evaluate_event(event, events))
-        classifications[session_id] = classify_session(session_id, all_matches)
+        rule_matches_by_session[session_id] = all_matches
 
     if not vectors:
         return 0
 
-    novelty_results: dict[str, NoveltyResult] = {}
+    # Phase 6: novelty must be fit/scored BEFORE classification, same
+    # reordering as analysis/classification/pipeline.py, so a
+    # zero-rule-match session can be classified "benign" (not novel)
+    # rather than always falling back to "abnormal_unknown" — see
+    # analysis/classification/classifier.py's docstring. The bootstrap
+    # limitation (fewer than 2 sessions in scope -> no baseline -> no
+    # `is_novel` verdict -> conservative `abnormal_unknown` fallback) is
+    # the same documented limitation as that module.
+    detector: NoveltyDetector | None = None
     if len(vectors) >= 2:
         detector = NoveltyDetector()
         detector.fit(list(vectors.values()))
+
+    classifications: dict[str, Classification] = {}
+    for session_id, vector in vectors.items():
+        is_novel = detector.score(vector, rule_matched=True).is_novel if detector else None
+        classifications[session_id] = classify_session(
+            session_id, rule_matches_by_session[session_id], is_novel=is_novel
+        )
+
+    novelty_results: dict[str, NoveltyResult] = {}
+    if detector is not None:
         for session_id, vector in vectors.items():
             rule_matched = classifications[session_id].attack_category != "abnormal_unknown"
             novelty_results[session_id] = detector.score(vector, rule_matched=rule_matched)

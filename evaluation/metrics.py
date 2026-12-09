@@ -16,6 +16,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 FALLBACK_CATEGORY = "abnormal_unknown"
+# Phase 6: the explicit "no rule fired, and the novelty detector also
+# found nothing unusual" verdict added to analysis/classification/
+# classifier.py::classify_session. Unlike FALLBACK_CATEGORY, this one
+# must NOT count as "flagged" for false-positive-rate purposes below —
+# that is the entire point of the Phase 6 fix.
+BENIGN_CATEGORY = "benign"
 
 
 @dataclass
@@ -63,18 +69,26 @@ def compute_classification_metrics(
     `abnormal_unknown` catch-all — i.e. SOME rule in the corpus fired for
     that session (whether or not it picked the exact right category).
 
-    **False-positive rate** definition (deliberately strict, matching
-    the brief): fraction of ground-truth BENIGN sessions that received
-    ANY classification at all, counting `abnormal_unknown` as
-    non-benign. This is a documented, important limitation of the
-    Phase 3 rule-engine-only classifier, not a harness bug: the
-    classifier has no explicit "benign" verdict in its vocabulary —
-    `classify_session()` always returns either a specific attack
-    category or the `abnormal_unknown` fallback for any session that has
-    events at all (see `analysis/classification/classifier.py`). Under
-    this strict reading, FPR will be 100% whenever every benign session
-    reaches classification, which is expected and reported honestly
-    rather than redefined to look better.
+    **False-positive rate** definition (Phase 6 update): fraction of
+    ground-truth BENIGN sessions whose persisted classification is
+    neither `None` (never classified) nor the explicit `benign` verdict
+    — i.e. a benign session is counted as a false positive only if the
+    classifier actually assigned it a specific attack category or the
+    `abnormal_unknown` catch-all. `abnormal_unknown` still counts as
+    non-benign/flagged (a genuine "this looked strange and nothing
+    explained it" miss is still a real false positive).
+
+    Before Phase 6, `classify_session()` had no explicit "benign" verdict
+    in its vocabulary at all — every session with zero rule matches
+    became `abnormal_unknown` regardless of how ordinary it looked,
+    which made this metric read 100% for ANY run and therefore
+    meaningless. Phase 6 added a genuine `benign` category (zero rule
+    matches AND the ML novelty detector finds the session statistically
+    unremarkable — see `analysis/classification/classifier.py`'s
+    docstring), and this function was updated in lockstep so `benign`
+    predictions are excluded from the flagged count. This is reported
+    honestly as whatever the real measured number now is, not tuned to
+    look good.
     """
     attack_records = [r for r in ground_truth.values() if r.is_attack]
     benign_records = [r for r in ground_truth.values() if not r.is_attack]

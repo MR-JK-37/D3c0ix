@@ -84,3 +84,15 @@ docstring for the reasoning (plain TP/FP/FN counting has no
 averaging-mode footguns and keeps the module import-light for a few
 lines of arithmetic). This is a deliberate choice documented at the use
 site, not a missed opportunity.
+
+
+## Phase 6 additions (Dashboard + Docker Compose)
+
+Frontend (`dashboard/package.json`):
+
+| Package | Purpose | License | Size impact |
+|---|---|---|---|
+| `react` / `react-dom` | UI rendering for the D3c0ix threat & behaviour console (`dashboard/`) | MIT | Small-medium |
+| `@tanstack/react-query` | Polling/caching and async server-state management against the FastAPI Read API | MIT | Small |
+| `lucide-react` | Minimal vector icons for console navigation and status indicators | ISC | Small (tree-shaken by Vite) |
+| `vite` / `@vitejs/plugin-react` / `typescript` | Dev server, strict TypeScript checking (`tsc -b`), and production bundle | MIT / Apache-2.0 | Dev/build only |
