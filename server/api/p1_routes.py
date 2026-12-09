@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from analysis.static.apk_analyzer import MAX_APK_BYTES
 from decoy.phishing_browser.service import PhishingBrowserService
+from decoy.phishing_browser.ssrf import SsrfBlockedError
 from server.database import get_session_factory
 from server.ingest.stream import EventStream
 from server.models import AnalysisJobRow, SampleRow, SessionRow
@@ -169,6 +170,22 @@ def create_p1_router(
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise HTTPException(status_code=400, detail="Only http/https URLs are supported")
 
+        worker_url = os.environ.get("PHISHING_WORKER_URL", "").strip()
+        if worker_url and phishing_service is None:
+            import httpx
+
+            async with httpx.AsyncClient(timeout=35.0) as client:
+                resp = await client.post(
+                    f"{worker_url.rstrip('/')}/inspect",
+                    json=req.model_dump(),
+                )
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=resp.status_code, detail=resp.text)
+                data = resp.json()
+                if data.get("last_frame_b64"):
+                    await hub.publish_frame(data["session_id"], data["last_frame_b64"])
+                return LinkSubmitResponse(**data)
+
         session_id = str(uuid.uuid4())
         svc = phishing_service
         owns_svc = False
@@ -186,6 +203,8 @@ def create_p1_router(
                 auto_submit_honey_creds=req.auto_submit_honey_creds,
                 frame_callback=hub.publish_frame,
             )
+        except SsrfBlockedError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         finally:
             if owns_svc:
                 await svc.stop()

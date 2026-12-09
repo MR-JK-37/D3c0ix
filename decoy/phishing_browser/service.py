@@ -22,6 +22,7 @@ from playwright.async_api import (
     Page,
     Request,
     Response,
+    Route,
     async_playwright,
 )
 from playwright.async_api import (
@@ -30,6 +31,13 @@ from playwright.async_api import (
 
 from decoy.framework.service import DecoyService
 from decoy.phishing_browser.honey_creds import HoneyCredential, HoneyIdentityProvider
+from decoy.phishing_browser.ssrf import (
+    MAX_REDIRECTS,
+    EgressMode,
+    SsrfBlockedError,
+    get_egress_mode,
+    validate_destination,
+)
 from server.ingest.stream import EventStream
 from shared.events import Event
 
@@ -71,6 +79,9 @@ class PhishingBrowserService(DecoyService):
         max_connections: int = 8,
         max_session_seconds: float = 30.0,
         executable_path: str | None = None,
+        egress_mode: EgressMode | None = None,
+        allow_test_hosts: tuple[str, ...] = (),
+        ignore_https_errors: bool = False,
     ) -> None:
         super().__init__(
             "phishing_browser",
@@ -80,6 +91,9 @@ class PhishingBrowserService(DecoyService):
         )
         self.identity_provider = identity_provider or HoneyIdentityProvider()
         self._executable_path = executable_path or _default_chromium_executable()
+        self.egress_mode: EgressMode = egress_mode or get_egress_mode()
+        self.allow_test_hosts = allow_test_hosts
+        self.ignore_https_errors = ignore_https_errors
         self._playwright: Any = None
         self._browser: Browser | None = None
         self._active_pages: dict[str, Page] = {}
@@ -129,6 +143,26 @@ class PhishingBrowserService(DecoyService):
         frame_callback: Callable[[str, str], Awaitable[None]] | None = None,
     ) -> PhishingInspectionResult:
         """Open `url` in a fresh isolated context, detect forms/exfil, and emit Events."""
+        # Pre-flight SSRF / egress policy check before opening browser context
+        try:
+            validate_destination(
+                url,
+                egress_mode=self.egress_mode,
+                allow_test_hosts=self.allow_test_hosts,
+            )
+        except SsrfBlockedError as exc:
+            await self.emit(
+                Event.from_raw_payload(
+                    session_id=session_id,
+                    source=source,
+                    service="phishing_browser",
+                    action="phishing_ssrf_blocked",
+                    target=url,
+                    raw_payload=str(exc),
+                )
+            )
+            raise
+
         if not self._running or self._browser is None:
             await self.start()
         if not self.connection_admitted():
@@ -151,8 +185,38 @@ class PhishingBrowserService(DecoyService):
             context: BrowserContext = await self._browser.new_context(
                 viewport={"width": 412, "height": 840},
                 java_script_enabled=True,
-                ignore_https_errors=True,
+                ignore_https_errors=self.ignore_https_errors,
             )
+
+            async def _route_guard(route: Route) -> None:
+                req_url = route.request.url
+                if req_url.startswith(("data:", "about:")):
+                    await route.continue_()
+                    return
+                try:
+                    validate_destination(
+                        req_url,
+                        egress_mode=self.egress_mode,
+                        allow_test_hosts=self.allow_test_hosts,
+                    )
+                    if len(redirect_chain) >= MAX_REDIRECTS and route.request.is_navigation_request():
+                        raise SsrfBlockedError(f"Exceeded max redirects ({MAX_REDIRECTS})")
+                except SsrfBlockedError as exc:
+                    await self.emit(
+                        Event.from_raw_payload(
+                            session_id=session_id,
+                            source=source,
+                            service="phishing_browser",
+                            action="phishing_ssrf_blocked",
+                            target=req_url,
+                            raw_payload=str(exc),
+                        )
+                    )
+                    await route.abort("blockedbyclient")
+                    return
+                await route.continue_()
+
+            await context.route("**/*", _route_guard)
             page = await context.new_page()
             self._active_pages[session_id] = page
             cred = self.identity_provider.mint_for_session(session_id)

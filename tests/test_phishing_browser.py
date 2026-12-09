@@ -12,7 +12,26 @@ from fastapi.responses import HTMLResponse
 
 from decoy.phishing_browser.honey_creds import HoneyIdentityProvider
 from decoy.phishing_browser.service import PhishingBrowserService
+from decoy.phishing_browser.ssrf import SsrfBlockedError, validate_destination
 from server.ingest.stream import EVENTS_STREAM, EventStream
+
+
+def test_ssrf_guard_blocks_private_loopback_metadata_and_offline_external():
+    for blocked in (
+        "http://127.0.0.1:8000/health",
+        "http://[::1]:8000/",
+        "http://10.0.0.5/admin",
+        "http://192.168.1.1/",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://metadata.google.internal/computeMetadata/v1/",
+    ):
+        with pytest.raises(SsrfBlockedError):
+            validate_destination(blocked, egress_mode="controlled")
+
+    with pytest.raises(SsrfBlockedError):
+        validate_destination("https://example.com/login", egress_mode="offline")
+
+    assert validate_destination("http://127.0.0.1:18089/phish", egress_mode="offline", allow_test_hosts=("127.0.0.1",))
 
 
 def test_honey_identity_provider_mints_unique_creds_and_detects_reuse():
@@ -65,7 +84,12 @@ async def test_phishing_browser_detects_login_form_submits_honey_creds_and_strea
         await asyncio.sleep(0.05)
 
     stream = EventStream(redis_client)
-    browser_svc = PhishingBrowserService(stream, max_session_seconds=20.0)
+    browser_svc = PhishingBrowserService(
+        stream,
+        max_session_seconds=20.0,
+        egress_mode="offline",
+        allow_test_hosts=("127.0.0.1",),
+    )
     frames: list[str] = []
 
     async def _on_frame(_sid: str, b64: str) -> None:

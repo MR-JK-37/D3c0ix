@@ -1188,3 +1188,14 @@ and closed immediately with zero bytes of response payload (confirmed by
   - `.venv/bin/mypy shared server decoy analysis ml evaluation` -> `Success: no issues found in 67 source files`
   - `NO_PROXY=127.0.0.1,localhost .venv/bin/python -m pytest tests/test_p1_api.py tests/test_worker.py tests/test_p2.py -v` -> `8 passed in 7.63s`
 - **Next**: Checkpoint 4 (Isolated URL browser worker with SSRF/private-IP/metadata blocking and offline vs controlled egress modes) & Checkpoint 2 (Android Room persistence, backend profiles, Connection Diagnostics, explicit consent modal, Network Security Config).
+
+
+## Checkpoint 4 — Isolated URL Browser Worker & SSRF Protection
+
+- **Status**: `TESTED`
+- **Files changed**: `decoy/phishing_browser/ssrf.py` (private IPv4/loopback/IPv6-loopback/link-local/metadata/DNS-rebinding & `offline` vs `controlled` egress policy), `decoy/phishing_browser/service.py` (`context.route` mid-navigation guard, `MAX_REDIRECTS=5`, `ignore_https_errors=False` default), `decoy/phishing_browser/worker.py` (standalone browser worker service), `server/api/p1_routes.py` (`PHISHING_WORKER_URL` delegation + 403 on `SsrfBlockedError`), `tests/test_phishing_browser.py`, `tests/test_p1_api.py`.
+- **Verified commands**:
+  - `.venv/bin/ruff check decoy/phishing_browser/ server/api/ tests/test_phishing_browser.py tests/test_p1_api.py` -> `All checks passed!`
+  - `.venv/bin/mypy decoy/phishing_browser/ server/api/` -> `Success: no issues found in 11 source files`
+  - `NO_PROXY=127.0.0.1,localhost .venv/bin/python -m pytest tests/test_phishing_browser.py tests/test_p1_api.py -v` -> `5 passed in 10.18s`
+- **Next**: Checkpoint 5 (real HoneyPhone dynamic analysis lifecycle) & Checkpoint 6 (control plane auth, persistent nonce replay, audit log) & Checkpoint 2 (Android Room persistence, profiles, diagnostics, explicit consent modal, Network Security Config).

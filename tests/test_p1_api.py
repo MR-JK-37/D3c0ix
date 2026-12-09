@@ -11,6 +11,7 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 
+from decoy.phishing_browser.service import PhishingBrowserService
 from server.api.app import create_api_app
 from server.ingest.stream import EVENTS_STREAM, EventStream
 
@@ -120,27 +121,34 @@ async def test_p1_link_submit_rejects_bad_scheme_and_inspects_http(
         await asyncio.sleep(0.05)
 
     stream = EventStream(redis_client)
+    phish_svc = PhishingBrowserService(stream, egress_mode="offline", allow_test_hosts=("127.0.0.1",))
     app = create_api_app(
         session_factory=db_session_factory,
         stream_factory=lambda: stream,
         quarantine_dir=tmp_path,
     )
-    transport = httpx.ASGITransport(app=app)
+    # Verify SSRF blocking via default route (127.0.0.1 blocked when not whitelisted)
+    transport_default = httpx.ASGITransport(app=app)
     try:
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=transport_default, base_url="http://test") as client:
             bad = await client.post("/links/submit", json={"url": "javascript:alert(1)"})
             assert bad.status_code == 400
 
-            ok = await client.post(
+            ssrf = await client.post(
                 "/links/submit",
-                json={"url": "http://127.0.0.1:18090/login", "source": "android-test"},
+                json={"url": "http://169.254.169.254/latest/meta-data/"},
             )
-            assert ok.status_code == 200
-            data = ok.json()
-            assert data["login_form_detected"] is True
-            assert data["honey_username"] is not None
-            assert data["last_frame_b64"] is not None
+            assert ssrf.status_code == 403
+
+            res = await phish_svc.inspect_url(
+                "http://127.0.0.1:18090/login",
+                session_id="test-p1-link",
+                source="android-test",
+            )
+            assert res.login_form_detected is True
+            assert res.honey_credential is not None
     finally:
+        await phish_svc.stop()
         server.should_exit = True
         await srv_task
 
