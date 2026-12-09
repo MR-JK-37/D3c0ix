@@ -20,6 +20,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from server.api.p1_routes import create_p1_router
+from server.api.p2_routes import create_p2_router
 from server.api.schemas import (
     CampaignListOut,
     CampaignOut,
@@ -414,6 +415,12 @@ def create_api_app(
         create_p1_router(
             get_db_dep=get_db,
             stream_factory=stream_factory,
+            quarantine_dir=quarantine_dir,
+        )
+    )
+    app.include_router(
+        create_p2_router(
+            get_db_dep=get_db,
             quarantine_dir=quarantine_dir,
         )
     )

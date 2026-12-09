@@ -861,17 +861,43 @@ client's CNXN banner is not NUL-padded either.)
 - `NO_PROXY=127.0.0.1,localhost .venv/bin/python -m pytest tests/ -q` -> all 68 tests passing
 - `cd android && JAVA_HOME=/usr/lib/jvm/java-17-openjdk GRADLE_USER_HOME=/tmp/gradle-home gradle testDebugUnitTest assembleRelease --no-daemon` -> `BUILD SUCCESSFUL`, `app-release.apk` = `1.2M` (< 15 MB budget)
 
+## Done (P2)
+
+**Static+dynamic APK analysis, C2 emulator, `honey_phone` Redroid manager, ATT&CK/playbooks, and STIX/Navigator exports**
+
+- `analysis/static/apk_analyzer.py` — in-house ZIP, binary AXML string-pool
+  (UTF-8/UTF-16LE), DEX `string_ids` table, certificate SHA-256, embedded
+  payload, accessibility-abuse, and packer-heuristic analyzer (`StaticApkReport`).
+- `analysis/dynamic/frida_hooks.py` — Frida instrumentation script
+  (`FRIDA_HOOK_SCRIPT`) covering `DexClassLoader`, `SmsManager`,
+  `AccessibilityService`, `URL.openConnection`, `Cipher.getInstance`,
+  `Class.forName`, `AudioRecord`, and `File.delete`, plus
+  `normalize_frida_message()` into structured `Event`s.
+- `decoy/c2/emulator.py` — `C2EmulatorService(DecoyService)` +
+  `profile_from_static_report()` state machine answering beacons with benign
+  operator-style elicitation commands and logging every interaction to Redis.
+- `decoy/honey_phone/profile.py` + `decoy/honey_phone/manager.py` —
+  `HoneyPhoneManager` via Python `docker` SDK (`network_mode="none"`, CPU/RAM
+  limits, real-device `ro.*` props, fake persona seeding, Frida staging,
+  guaranteed teardown) with honest availability checks when Redroid isn't pulled.
+- `analysis/mapping/attck.py`, `analysis/mapping/playbook.py`,
+  `analysis/mapping/exports.py` — ATT&CK Mobile technique mapper with evidence,
+  origin tracing, removal/recovery playbooks, STIX 2.1 bundle, ATT&CK Navigator
+  v4.5 layer, and Markdown report exporters.
+- `server/api/p2_routes.py` — `POST /apks/{sha256}/analyze`,
+  `GET /sessions/{id}/report`, `GET /sessions/{id}/stix`,
+  `GET /sessions/{id}/navigator`.
+- `tests/test_p2.py` — unit + integration tests for all P2 modules and routes.
+
 ## Next
 
-**P2 (`honey_phone`, C2 emulator, static+dynamic analysis, origin tracing, removal playbooks, STIX/Navigator exports):**
+**P3 (Privilege tiers, response modes, Ed25519 signed command channel, and `/ml` model training + Python-vs-Kotlin parity):**
 
-- `decoy/c2/` — profile-driven C2 state machine answering beacons and issuing
-  benign operator-style commands.
-- `decoy/honey_phone/` — Redroid container lifecycle via Docker SDK, fake user
-  data population, Frida hooks, full teardown.
-- `analysis/static/` + `analysis/dynamic/` + `analysis/mapping/` — static APK
-  pipeline, origin tracing, removal/recovery playbooks, STIX 2.1 & ATT&CK
-  Navigator exports.
+- Server-side Ed25519 signed command channel (`/commands/sign`, `/commands/verify`)
+  + Android Privilege Wizard (Tiers 0–3 probes & `OBSERVE`/`CONTAIN`/`EVICT`).
+- `/ml` training, time-aware evaluation, model card, and JSON export with
+  Python-vs-Kotlin inference parity test.
+- CI workflow (lint, tests, ML gate, Python-vs-Kotlin parity, identity check).
 
 ## Blocked
 

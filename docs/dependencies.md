@@ -115,3 +115,12 @@ Android (`/android/app/build.gradle.kts`):
 | `org.jetbrains.kotlinx:kotlinx-coroutines-android` | Non-blocking IO for hash lookup, link redirect, and APK upload | Apache-2.0 | Small |
 | `com.squareup.okhttp3:okhttp` | HTTP/multipart + WebSocket client for Decoy Twin API & CDP screencast frames | Apache-2.0 | Small |
 | `junit:junit` | Unit tests for in-house AXML/DEX parsers and triage engine (test-only) | EPL-1.0 | None in APK |
+
+
+## P2 additions (`honey_phone`, C2 emulator, static+dynamic analysis, STIX/Navigator)
+
+Python (`pyproject.toml`):
+
+| Package | Purpose | License | Size impact |
+|---|---|---|---|
+| `docker` (`docker-py`) | Python Docker SDK used by `decoy/honey_phone/manager.py` to launch, limit, seed, and tear down isolated Redroid containers | Apache-2.0 | Small |
