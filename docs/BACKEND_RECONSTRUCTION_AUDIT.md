@@ -1,0 +1,27 @@
+# D3c0ix — Backend Reconstruction & Defensive Engine Forensic Audit
+
+**Audit Date:** 2026-12-09  
+**Baseline Commit:** `d5bf864` (`main`)  
+**Target Device:** CMF Phone 1 (Android 16) — currently `adb devices -l` reports no attached device on host.  
+
+## 1. Baseline Verification Results
+
+- **Python Test Suite (`./.venv/bin/pytest -q`)**:
+  - Without `NO_PROXY=127.0.0.1,localhost`: 4 failed (`test_decoy_portal.py` x3, `test_evaluation.py` x1) because host `HTTP_PROXY=http://127.0.0.1:41427` intercepted `127.0.0.1` HTTP requests (`400 Bad Request`).
+  - With `NO_PROXY=127.0.0.1,localhost`: **78 passed, 0 failed**.
+- **Dashboard Build (`cd dashboard && npm run build`)**: **PASSED** (`tsc -b && vite build`, 4.10s).
+- **Android Unit Tests & APKs (`gradle testDebugUnitTest assembleDebug assembleRelease`)**: **PASSED** (`17 tests completed, 0 failed`; `app-debug.apk` 21M, `app-release-unsigned.apk` 1.5M). `lintAnalyzeDebug` failed inside AGP `AndroidLintWorkAction` due to host SDK XML version `"37.2"`.
+- **Docker Compose**: `docker compose config` valid; `docker-compose.prod.yml` requires `.env` secrets (`POSTGRES_USER`, `POSTGRES_PASSWORD`, `D3C0IX_JWT_SECRET`, `D3C0IX_ADMIN_PASSWORD`, `D3C0IX_DOMAIN`).
+
+## 2. Component Forensic Audit
+
+| Component | Existing implementation | Actual operational state | Defect | Required repair |
+|---|---|---|---|---|
+| `D3c0ixVpnService.kt` | Establishes TUN `10.215.173.1/32` routing `1.1.1.1/32`, forwards UDP/53 over protected `DatagramSocket` | **PARTIALLY_IMPLEMENTED** | No explicit VPN state machine (`STOPPED`..`ERROR`); relies on stale `vpn_active` SharedPreferences boolean; no retry/backoff or consecutive-failure `DEGRADED` state; no `ConnectivityManager.NetworkCallback` for Wi-Fi/cellular transitions; no emergency Stop notification action; silently drops failed DNS queries | Implement full `VpnState` state machine, emergency Stop PendingIntent in foreground notification, `NetworkCallback` handling, consecutive failure `DEGRADED` transition + recovery, SERVFAIL fallback reply on upstream failure so apps don't hang, and clean fd teardown |
+| `IpPacketParser.kt` | Parses IPv4/IPv6 headers, TCP/UDP ports, DNS QNAME, builds IPv4 UDP reply | **PARTIALLY_IMPLEMENTED** | `parseIpv6` does not walk IPv6 extension headers (Hop-by-Hop 0, Routing 43, Fragment 44, Auth 51, DestOpts 60); `parseDnsQname` rejects DNS compression pointers (`0xC0`) instead of safely following bounded pointers; no IPv6 UDP reply builder; no UDP checksum computation | Add bounded DNS compression-pointer support, IPv6 extension-header traversal, IPv4/IPv6 UDP checksum calculation, and comprehensive packet unit tests |
+| `AlertManager.kt` & `NotificationSensorService.kt` | `AlertDeduplicator` + `NotificationManagerCompat.notify`, optional `NotificationListenerService` | **PARTIALLY_IMPLEMENTED** | No separation of 3 concepts (`POST_NOTIFICATIONS`, `NotificationListenerService`, `AlertManager` delivery health); `NotificationSensorService` lacks `onListenerConnected`/`onListenerDisconnected` state tracking; no `PendingIntent` deep-link to incident; no real notification delivery diagnostic or `Test Notification` action | Track `onListenerConnected`/`onListenerDisconnected`; add `PendingIntent` deep-link to `MainActivity`; implement `NotificationDiagnostics` (`ACTIVE`, `PERMISSION_REQUIRED`, `APP_NOTIFICATIONS_DISABLED`, `CHANNEL_DISABLED`, `LISTENER_DISCONNECTED`, `DELIVERY_FAILED`, `NOT_TESTED`) and real `sendTestNotification()` |
+| `MonitoringCoordinator.kt` | Probes 6 sensors, runs `runIncrementalPoll`, prunes Room to 2000 | **PARTIALLY_IMPLEMENTED** | `vpn_dns_monitor` health still checks `vpn_active` SharedPreferences instead of live `D3c0ixVpnService` state; sensor health lacks last-event timestamp, event count, and delivery diagnostics | Bind sensor health to real `D3c0ixVpnService.currentState`, Room event counts, and `NotificationDiagnostics` |
+| `DecoyApiClient.kt` & `BackendProfile.kt` | `BackendEndpoint.validate`, typed `ApiCallException`, `parseJsonResponse` | **IMPLEMENTED_AND_TESTED** | `checkHealth()` and `parseJsonResponse` validate Content-Type and JSON; need to ensure `BackendProfile` + `DecoyApiClient` cleanly handle Cloudflare HTML interstitials and expose `GET /decoys/status` | Verify `GET /decoys/status` contract and add explicit HTML interstitial detection |
+| `server/api/` & `decoy/` | FastAPI modular monolith (`app.py`, `p1_routes.py`, `p2_routes.py`, `p3_routes.py`), `portal`, `adb`, `dns`, `tcp_catchall`, `browser_worker` | **PARTIALLY_IMPLEMENTED** | Decoy services in `docker-compose.yml` bind to `127.0.0.1` only; `/decoys/status` endpoint needs real live probe/Redis heartbeat verification; `decoy_isolated` containers share `edge` bridge in dev Compose; no explicit `GET /decoys/status` health probe for each decoy | Add real `/decoys/status` health probing (Redis + TCP/HTTP checks), verify `decoy/portal`, `decoy/adb`, `decoy/dns`, `decoy/tcp_catchall` end-to-end event ingestion into PostgreSQL |
+| `docker-compose.yml` & `docker-compose.prod.yml` | Postgres, Valkey, migrate, ingest, worker, browser_worker, api, dashboard, 4 decoys | **PARTIALLY_IMPLEMENTED** | `decoy_portal`, `decoy_adb`, `decoy_dns`, `decoy_tcp` lack `read_only` / `no-new-privileges` hardening in Compose; prod Compose doesn't expose decoy ports through an isolated decoy ingress profile | Harden decoy containers (`security_opt: no-new-privileges`, non-root/limits) and document isolated deployment & public reachability verification |
+

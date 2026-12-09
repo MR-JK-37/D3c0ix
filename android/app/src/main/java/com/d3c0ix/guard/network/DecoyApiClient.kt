@@ -106,12 +106,16 @@ class DecoyApiClient(
         }
 
         if (!ct.contains("application/json")) {
+            val isChallenge = rawBody.contains("cf-browser-verification", ignoreCase = true) ||
+                rawBody.contains("Just a moment", ignoreCase = true) ||
+                rawBody.contains("Attention Required", ignoreCase = true)
+            val category = if (isChallenge) "HTML_CHALLENGE_OR_INTERSTITIAL" else "UNEXPECTED_CONTENT_TYPE"
             throw ApiCallException(
-                errorCategory = "UNEXPECTED_CONTENT_TYPE",
+                errorCategory = category,
                 httpStatus = statusCode,
                 contentType = ct,
                 preview = preview,
-                message = "UNEXPECTED_CONTENT_TYPE: expected application/json, got '${ct.ifEmpty { "none" }}' ($preview)",
+                message = "$category: expected application/json, got '${ct.ifEmpty { "none" }}' ($preview)",
             )
         }
 

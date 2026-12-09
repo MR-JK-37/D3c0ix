@@ -14,6 +14,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
@@ -24,6 +27,16 @@ import kotlinx.coroutines.launch
  */
 class NotificationSensorService : NotificationListenerService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        _isListenerConnected.value = true
+    }
+
+    override fun onListenerDisconnected() {
+        _isListenerConnected.value = false
+        super.onListenerDisconnected()
+    }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
@@ -40,7 +53,7 @@ class NotificationSensorService : NotificationListenerService() {
             collectionMethod = "NotificationListenerService.onNotificationPosted",
             coverageScope = "metadata_only_no_content",
             sourcePackage = sbn.packageName,
-            sanitisedMetadata = "category=${notif.category ?: "none"};flags=${notif.flags}",
+            sanitisedMetadata = "category=${notif.category ?: "none"};channel=${notif.channelId ?: "none"};flags=${notif.flags}",
         )
         scope.launch {
             val dao = MonitoringDatabase.getInstance(applicationContext).monitoringEventDao()
@@ -50,11 +63,15 @@ class NotificationSensorService : NotificationListenerService() {
     }
 
     override fun onDestroy() {
+        _isListenerConnected.value = false
         scope.cancel()
         super.onDestroy()
     }
 
     companion object {
+        private val _isListenerConnected = MutableStateFlow(false)
+        val isListenerConnected: StateFlow<Boolean> = _isListenerConnected.asStateFlow()
+
         fun isListenerEnabled(context: Context): Boolean {
             return NotificationManagerCompat.getEnabledListenerPackages(context)
                 .contains(context.packageName)
@@ -79,13 +96,20 @@ class NotificationSensorService : NotificationListenerService() {
                     detail = "Permission granted, paused by user preference",
                 )
             }
+            if (!_isListenerConnected.value) {
+                return SensorHealthReport(
+                    sensorId = "notification_metadata",
+                    displayName = "Notification Metadata (Optional)",
+                    status = SensorHealthStatus.DEGRADED,
+                    detail = "Permission granted & enabled, waiting for OS NotificationListenerService binding",
+                )
+            }
             return SensorHealthReport(
                 sensorId = "notification_metadata",
                 displayName = "Notification Metadata (Optional)",
                 status = SensorHealthStatus.ACTIVE,
-                detail = "Metadata-only listener active (no message content collected)",
+                detail = "Metadata-only listener connected (no message content collected)",
             )
         }
     }
 }
-

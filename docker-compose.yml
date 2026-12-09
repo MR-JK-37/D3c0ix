@@ -136,6 +136,11 @@ services:
         condition: service_healthy
     mem_limit: 256m
     cpus: 0.5
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
     networks:
       - decoy_isolated
       - edge
@@ -157,6 +162,11 @@ services:
         condition: service_healthy
     mem_limit: 128m
     cpus: 0.25
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
     networks:
       - decoy_isolated
       - edge
@@ -178,6 +188,11 @@ services:
         condition: service_healthy
     mem_limit: 128m
     cpus: 0.25
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
     networks:
       - decoy_isolated
       - edge
@@ -199,6 +214,11 @@ services:
         condition: service_healthy
     mem_limit: 128m
     cpus: 0.25
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
     networks:
       - decoy_isolated
       - edge

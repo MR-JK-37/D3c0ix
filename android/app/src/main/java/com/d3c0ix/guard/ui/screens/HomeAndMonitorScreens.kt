@@ -634,7 +634,7 @@ fun MonitorScreen(
                 WizardStepRow(
                     step = "4",
                     title = "VPN DNS Monitor",
-                    done = state.sensorHealth.any { it.sensorId == "network_vpn_dns" && it.status == SensorHealthStatus.ACTIVE },
+                    done = state.sensorHealth.any { it.sensorId == "vpn_dns_monitor" && it.status == SensorHealthStatus.ACTIVE },
                     actionLabel = "Start VPN",
                     onAction = onStartVpnMonitoring,
                 )

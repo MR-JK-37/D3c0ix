@@ -1,12 +1,10 @@
 package com.d3c0ix.guard.monitoring
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.os.Build
-import androidx.core.content.ContextCompat
+import com.d3c0ix.guard.monitoring.alerts.AlertManager
+import com.d3c0ix.guard.monitoring.alerts.NotificationHealthState
 import com.d3c0ix.guard.monitoring.engine.LocalDetectionEngine
 import com.d3c0ix.guard.monitoring.persistence.MonitoringDatabase
 import com.d3c0ix.guard.monitoring.persistence.MonitoringEventEntity
@@ -14,34 +12,56 @@ import com.d3c0ix.guard.monitoring.sensors.AppInventorySensor
 import com.d3c0ix.guard.monitoring.sensors.DeviceStateSensor
 import com.d3c0ix.guard.monitoring.sensors.NotificationSensorService
 import com.d3c0ix.guard.monitoring.sensors.UsageStatsSensor
+import com.d3c0ix.guard.monitoring.services.D3c0ixVpnService
+import com.d3c0ix.guard.monitoring.services.VpnState
 import com.d3c0ix.guard.monitoring.sync.TelemetrySyncWorker
 
 object MonitoringCoordinator {
     fun checkAllSensorHealth(context: Context): List<SensorHealthReport> {
-        val notifGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-                PackageManager.PERMISSION_GRANTED
-        } else {
-            true
+        val notifDiag = AlertManager.diagnoseNotificationDelivery(context)
+        val notifStatus = when (notifDiag.state) {
+            NotificationHealthState.ACTIVE -> SensorHealthStatus.ACTIVE
+            NotificationHealthState.PERMISSION_REQUIRED -> SensorHealthStatus.PERMISSION_REQUIRED
+            NotificationHealthState.APP_NOTIFICATIONS_DISABLED,
+            NotificationHealthState.CHANNEL_DISABLED,
+            -> SensorHealthStatus.DEGRADED
+            else -> SensorHealthStatus.ERROR
         }
+
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val vpnTransportActive = cm.getNetworkCapabilities(cm.activeNetwork)
             ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
-        val vpnPref = context.getSharedPreferences("d3c0ix_prefs", Context.MODE_PRIVATE)
-            .getBoolean("vpn_active", false)
+        val vpnSnap = D3c0ixVpnService.status.value
 
-        val vpnStatus = when {
-            vpnTransportActive && vpnPref -> SensorHealthStatus.ACTIVE
-            vpnTransportActive && !vpnPref -> SensorHealthStatus.TEMPORARILY_UNAVAILABLE
-            else -> SensorHealthStatus.PERMISSION_REQUIRED
+        val vpnStatus = when (vpnSnap.state) {
+            VpnState.ACTIVE -> if (vpnTransportActive) SensorHealthStatus.ACTIVE else SensorHealthStatus.DEGRADED
+            VpnState.DEGRADED,
+            VpnState.NETWORK_UNAVAILABLE,
+            -> SensorHealthStatus.DEGRADED
+            VpnState.REVOKED,
+            VpnState.ERROR,
+            -> SensorHealthStatus.ERROR
+            VpnState.STARTING,
+            VpnState.ESTABLISHING,
+            VpnState.STOPPING,
+            -> SensorHealthStatus.TEMPORARILY_UNAVAILABLE
+            VpnState.STOPPED,
+            VpnState.WAITING_FOR_USER_CONSENT,
+            -> if (vpnTransportActive) SensorHealthStatus.TEMPORARILY_UNAVAILABLE else SensorHealthStatus.PERMISSION_REQUIRED
+        }
+
+        val vpnDetail = when {
+            vpnSnap.state == VpnState.STOPPED && vpnTransportActive ->
+                "Another VPN is currently active on this device"
+            else -> vpnSnap.detail
         }
 
         return listOf(
             SensorHealthReport(
                 sensorId = "notifications_permission",
                 displayName = "Alert Notifications",
-                status = if (notifGranted) SensorHealthStatus.ACTIVE else SensorHealthStatus.PERMISSION_REQUIRED,
-                detail = if (notifGranted) "POST_NOTIFICATIONS granted" else "Grant notification permission for alerts",
+                status = notifStatus,
+                detail = notifDiag.detail,
             ),
             AppInventorySensor.checkHealth(context),
             UsageStatsSensor.checkHealth(context),
@@ -49,11 +69,7 @@ object MonitoringCoordinator {
                 sensorId = "vpn_dns_monitor",
                 displayName = "Local VPN DNS Monitor",
                 status = vpnStatus,
-                detail = when (vpnStatus) {
-                    SensorHealthStatus.ACTIVE -> "D3c0ix TUN DNS monitor active"
-                    SensorHealthStatus.TEMPORARILY_UNAVAILABLE -> "Another VPN is currently active on this device"
-                    else -> "User consent required via VpnService.prepare()"
-                },
+                detail = vpnDetail,
             ),
             NotificationSensorService.checkHealth(context),
             DeviceStateSensor.checkHealth(context),
@@ -83,4 +99,3 @@ object MonitoringCoordinator {
         return rawEvents.size
     }
 }
-

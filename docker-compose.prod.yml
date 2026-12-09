@@ -98,11 +98,12 @@ services:
   browser_worker:
     build:
       context: .
-      dockerfile: Dockerfile.backend
-    command: ["python", "-m", "decoy.phishing_browser.worker"]
+      dockerfile: Dockerfile.browser
     environment:
       REDIS_URL: redis://redis:6379/0
       D3C0IX_EGRESS_MODE: ${D3C0IX_EGRESS_MODE:-offline}
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       redis:
         condition: service_healthy
@@ -164,6 +165,86 @@ services:
         condition: service_healthy
     mem_limit: 256m
     cpus: 0.5
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - decoy_isolated
+    restart: unless-stopped
+
+  decoy_adb:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: ["python", "-m", "decoy.adb.server"]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      ADB_HOST: 0.0.0.0
+      ADB_PORT: "5037"
+    ports:
+      - "15037:5037"
+    depends_on:
+      redis:
+        condition: service_healthy
+    mem_limit: 128m
+    cpus: 0.25
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - decoy_isolated
+    restart: unless-stopped
+
+  decoy_dns:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: ["python", "-m", "decoy.dns.sinkhole"]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DNS_HOST: 0.0.0.0
+      DNS_PORT: "5353"
+    ports:
+      - "5353:5353/udp"
+    depends_on:
+      redis:
+        condition: service_healthy
+    mem_limit: 128m
+    cpus: 0.25
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - decoy_isolated
+    restart: unless-stopped
+
+  decoy_tcp:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: ["python", "-m", "decoy.tcp_catchall.sniffer"]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      TCP_CATCHALL_HOST: 0.0.0.0
+      TCP_CATCHALL_PORT: "9999"
+    ports:
+      - "9999:9999"
+    depends_on:
+      redis:
+        condition: service_healthy
+    mem_limit: 128m
+    cpus: 0.25
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
     networks:
       - decoy_isolated
     restart: unless-stopped

@@ -113,9 +113,20 @@ def create_api_app(
             reachable = False
             detail = "Not listening or not reachable from API host"
             if svc_id == "dns":
-                # UDP port cannot be probed via TCP connect; report configured listener
-                reachable = False
-                detail = f"UDP listener configured on {host}:{port}"
+                # Probe the UDP DNS sinkhole with a minimal A-record query
+                try:
+                    probe_pkt = (
+                        b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00"
+                        b"\x05probe\x05local\x00\x00\x01\x00\x01"
+                    )
+                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp_sock:
+                        udp_sock.settimeout(0.4)
+                        udp_sock.sendto(probe_pkt, (host, port))
+                        udp_sock.recvfrom(512)
+                    reachable = True
+                    detail = f"UDP {host}:{port} responded to DNS probe"
+                except OSError as exc:
+                    detail = f"UDP {host}:{port} unreachable ({exc.__class__.__name__})"
             else:
                 try:
                     with socket.create_connection((host, port), timeout=0.4):
