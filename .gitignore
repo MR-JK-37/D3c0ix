@@ -1,33 +1,57 @@
-# Python
-.venv/
+# --- Python ---
 __pycache__/
 *.py[cod]
 *$py.class
+*.pyc
+.venv/
+venv/
+*.egg-info/
+.eggs/
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+alembic/versions/__pycache__/
+
+# --- Node ---
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+.npm/
+.pnpm-store/
+
+# --- Docker / env ---
+.env
+.env.*
+!.env.example
+docker-compose.override.yml
+
+# --- IDE ---
+.vscode/
+.idea/
+*.iml
+
+# --- OS ---
+.DS_Store
+Thumbs.db
+
+# --- Datasets (scoped, not repo-wide) ---
+datasets/
+data/**/*.csv
+data/**/*.parquet
+
+# --- APK samples / large binaries ---
+*.apk
+*.ipa
+*.jar
+*.so
+*.dll
+*.exe
+*.sqlite3
+
+# --- Misc build artifacts ---
+*.log
+*.tmp
+coverage/
 .coverage
 htmlcov/
-
-# Node / Frontend
-node_modules/
-apps/web/dist/
-apps/web/.vite/
-
-# Android
-apps/android/.gradle/
-apps/android/build/
-apps/android/app/build/
-apps/android/local.properties
-*.apk
-*.aab
-
-# Runtime & Evidence Storage (never commit secrets or captured malware)
-*.db
-*.sqlite
-*.sqlite3
-data/
-/quarantine/
-/evidence_store/
-.env
-*.key
-*.pem
-

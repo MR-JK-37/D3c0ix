@@ -1,0 +1,25 @@
+# PS03 Traceability Matrix
+
+Tracks each PS03 requirement item against planned implementation. Nothing in
+this repository is implemented yet as of Phase 0 — see `docs/PROGRESS.md`
+for the real status of work done so far. All rows below are "planned"; none
+are marked done because no application code exists yet.
+
+| PS03 Item | Description | Status | Module/File |
+|---|---|---|---|
+| 1. Simulated decoy service | Deceptive services (portal, API, ADB-protocol, DNS sinkhole, TCP catch-all) that mimic real targets to attract attacker interaction | planned — see PROGRESS.md | `decoy/portal/app.py`, `decoy/api/app.py`, `decoy/adb/server.py`, `decoy/dns/sinkhole.py`, `decoy/tcp/catchall.py` |
+| 2. Interaction logs | Every attacker interaction normalized into a structured `Event` and persisted | planned — see PROGRESS.md | `ingest/consumer.py`, `db/models.py::Event` |
+| 3. Suspicious pattern detection | Rule engine flags known-bad patterns (brute force, payload signatures, command sequences) | planned — see PROGRESS.md | `analysis/rule_engine/engine.py` |
+| 4. Attack classification | Per-session attack-type classification with confidence score | planned — see PROGRESS.md | `analysis/classification/classifier.py`, `db/models.py::Classification` |
+| 5. Cross-session behaviour analysis | Behaviour scoring that compares sessions against historical sessions for related/repeated activity | planned — see PROGRESS.md | `analysis/behaviour/scorer.py` |
+| 6. Novel pattern detection | Novelty scoring flags previously-unseen behaviour/campaigns | planned — see PROGRESS.md | `analysis/behaviour/novelty.py`, `db/models.py::Campaign.novelty_flag` |
+| 7. Risk scoring | Combines rule hits and behaviour/novelty signals into a per-session risk score | planned — see PROGRESS.md | `analysis/risk_scoring/scorer.py`, `db/models.py::RiskScore` |
+| 8. Visualisation | Dashboard presenting sessions, campaigns, risk, and classification data | planned — see PROGRESS.md | `apps/web/src/App.tsx` (to be rebuilt) |
+| Flow: Decoy → Logs → Behaviour → Risk | End-to-end pipeline wiring decoys through ingestion, analysis, and scoring | planned — see PROGRESS.md | `docs/architecture.md` (design), full pipeline across `decoy/`, `ingest/`, `analysis/` |
+| Measurement: Detection rate | % of attacker sessions correctly flagged as malicious | planned — see PROGRESS.md | `analysis/evaluation/metrics.py` |
+| Measurement: Precision / Recall / F1 | Standard classification quality metrics for attack classification | planned — see PROGRESS.md | `analysis/evaluation/metrics.py` |
+| Measurement: False-positive rate | % of benign/background sessions incorrectly flagged | planned — see PROGRESS.md | `analysis/evaluation/metrics.py` |
+| Measurement: Behavioural classification accuracy | Accuracy of attack-type classification against labeled test sessions | planned — see PROGRESS.md | `analysis/evaluation/metrics.py` |
+| Measurement: Average detection latency | Time from event capture to classification/risk score availability | planned — see PROGRESS.md | `analysis/evaluation/latency.py` |
+| Measurement: Event capture completeness | % of actual attacker actions captured as events (no silent drops) | planned — see PROGRESS.md | `ingest/consumer.py` (ack/dedup logic), `analysis/evaluation/completeness.py` |
+| Measurement: Processing throughput | Events/sessions processed per unit time by the ingest + analysis pipeline | planned — see PROGRESS.md | `analysis/evaluation/throughput.py` |

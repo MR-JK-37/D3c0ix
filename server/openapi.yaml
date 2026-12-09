@@ -1,0 +1,437 @@
+openapi: 3.0.3
+info:
+  title: D3c0ix Read API
+  description: >
+    Planned read-only contract for the D3c0ix honeypot platform (PS03).
+    This is a design-time contract written in Phase 0; no implementation
+    exists yet. See docs/architecture.md for the data model this contract
+    is built on.
+  version: 0.1.0-planned
+servers:
+  - url: http://localhost:8000
+    description: Local development (planned)
+
+paths:
+  /sessions:
+    get:
+      summary: List sessions
+      operationId: listSessions
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [open, closed]
+        - name: source
+          in: query
+          schema:
+            type: string
+          description: Filter by source IP/identity
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+            maximum: 500
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: Paginated list of sessions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Session"
+                  total:
+                    type: integer
+
+  /sessions/{session_id}:
+    get:
+      summary: Get a single session
+      operationId: getSession
+      parameters:
+        - $ref: "#/components/parameters/SessionIdPath"
+      responses:
+        "200":
+          description: Session detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /sessions/{session_id}/events:
+    get:
+      summary: List events for a session
+      operationId: listSessionEvents
+      parameters:
+        - $ref: "#/components/parameters/SessionIdPath"
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 100
+            maximum: 1000
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: Paginated list of events belonging to the session
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Event"
+                  total:
+                    type: integer
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /sessions/{session_id}/risk:
+    get:
+      summary: Get the latest risk score for a session
+      operationId: getSessionRisk
+      parameters:
+        - $ref: "#/components/parameters/SessionIdPath"
+      responses:
+        "200":
+          description: Risk score for the session
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RiskScore"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /sessions/{session_id}/classification:
+    get:
+      summary: Get the latest classification for a session
+      operationId: getSessionClassification
+      parameters:
+        - $ref: "#/components/parameters/SessionIdPath"
+      responses:
+        "200":
+          description: Classification for the session
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Classification"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /campaigns:
+    get:
+      summary: List campaigns
+      operationId: listCampaigns
+      parameters:
+        - name: novelty_flag
+          in: query
+          schema:
+            type: boolean
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+            maximum: 500
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: Paginated list of campaigns
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Campaign"
+                  total:
+                    type: integer
+
+  /metrics/ps03:
+    get:
+      summary: Aggregate PS03 measurement set
+      description: >
+        Returns the platform-level measurements required by PS03: detection
+        rate, precision/recall/F1, false-positive rate, behavioural
+        classification accuracy, average detection latency, event capture
+        completeness, and processing throughput.
+      operationId: getPs03Metrics
+      parameters:
+        - name: window_start_ts_ns
+          in: query
+          schema:
+            type: integer
+            format: int64
+        - name: window_end_ts_ns
+          in: query
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: PS03 measurement set for the requested window
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ps03Metrics"
+
+components:
+  parameters:
+    SessionIdPath:
+      name: session_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              detail:
+                type: string
+
+  schemas:
+    Session:
+      type: object
+      properties:
+        session_id:
+          type: string
+          format: uuid
+        source:
+          type: string
+        first_seen_ts_ns:
+          type: integer
+          format: int64
+        last_seen_ts_ns:
+          type: integer
+          format: int64
+        service_set:
+          type: array
+          items:
+            type: string
+        event_count:
+          type: integer
+        status:
+          type: string
+          enum: [open, closed]
+      required:
+        - session_id
+        - source
+        - first_seen_ts_ns
+        - last_seen_ts_ns
+        - event_count
+        - status
+
+    Event:
+      type: object
+      properties:
+        event_id:
+          type: string
+          format: uuid
+        ts_ns:
+          type: integer
+          format: int64
+        session_id:
+          type: string
+          format: uuid
+        source:
+          type: string
+        service:
+          type: string
+          enum: [portal, api, adb, dns, tcp]
+        action:
+          type: string
+        target:
+          type: string
+        payload_hash:
+          type: string
+        payload_preview:
+          type: string
+        features:
+          type: object
+          additionalProperties: true
+        labels:
+          type: object
+          additionalProperties: true
+        ingest_latency_ms:
+          type: integer
+      required:
+        - event_id
+        - ts_ns
+        - session_id
+        - source
+        - service
+        - action
+
+    RiskScore:
+      type: object
+      properties:
+        risk_score_id:
+          type: string
+          format: uuid
+        session_id:
+          type: string
+          format: uuid
+        score:
+          type: number
+          format: float
+          minimum: 0
+          maximum: 100
+        severity:
+          type: string
+          enum: [low, medium, high, critical]
+        contributing_factors:
+          type: object
+          additionalProperties: true
+        created_ts_ns:
+          type: integer
+          format: int64
+      required:
+        - risk_score_id
+        - session_id
+        - score
+        - severity
+        - created_ts_ns
+
+    Classification:
+      type: object
+      properties:
+        classification_id:
+          type: string
+          format: uuid
+        session_id:
+          type: string
+          format: uuid
+        attack_type:
+          type: string
+          enum: [brute_force, recon, exploitation, unknown]
+        confidence:
+          type: number
+          format: float
+          minimum: 0
+          maximum: 1
+        rule_hits:
+          type: object
+          additionalProperties: true
+        model_version:
+          type: string
+        created_ts_ns:
+          type: integer
+          format: int64
+      required:
+        - classification_id
+        - session_id
+        - attack_type
+        - confidence
+        - created_ts_ns
+
+    Campaign:
+      type: object
+      properties:
+        campaign_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        session_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        first_seen_ts_ns:
+          type: integer
+          format: int64
+        last_seen_ts_ns:
+          type: integer
+          format: int64
+        pattern_summary:
+          type: object
+          additionalProperties: true
+        novelty_flag:
+          type: boolean
+      required:
+        - campaign_id
+        - name
+        - session_ids
+        - first_seen_ts_ns
+        - last_seen_ts_ns
+        - novelty_flag
+
+    Ps03Metrics:
+      type: object
+      properties:
+        window_start_ts_ns:
+          type: integer
+          format: int64
+        window_end_ts_ns:
+          type: integer
+          format: int64
+        detection_rate:
+          type: number
+          format: float
+        precision:
+          type: number
+          format: float
+        recall:
+          type: number
+          format: float
+        f1_score:
+          type: number
+          format: float
+        false_positive_rate:
+          type: number
+          format: float
+        behavioural_classification_accuracy:
+          type: number
+          format: float
+        average_detection_latency_ms:
+          type: number
+          format: float
+        event_capture_completeness:
+          type: number
+          format: float
+        processing_throughput_eps:
+          type: number
+          format: float
+          description: Events processed per second
+      required:
+        - window_start_ts_ns
+        - window_end_ts_ns
+        - detection_rate
+        - precision
+        - recall
+        - f1_score
+        - false_positive_rate
+        - behavioural_classification_accuracy
+        - average_detection_latency_ms
+        - event_capture_completeness
+        - processing_throughput_eps
