@@ -425,7 +425,7 @@ def create_api_app(
             quarantine_dir=quarantine_dir,
         )
     )
-    app.include_router(create_p3_router())
+    app.include_router(create_p3_router(get_db_dep=get_db))
 
     return app
 

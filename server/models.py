@@ -139,3 +139,41 @@ class AnalysisJobRow(Base):
     retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_ts_ns: Mapped[int] = mapped_column(BigInteger, nullable=False)
     updated_ts_ns: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class DeviceRow(Base):
+    """Registered Android Guard device identity and capability policy."""
+
+    __tablename__ = "devices"
+
+    device_id: Mapped[str] = mapped_column(String, primary_key=True)
+    device_name: Mapped[str] = mapped_column(Text, nullable=False)
+    android_version: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    privilege_tier: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    response_mode: Mapped[str] = mapped_column(Text, nullable=False, default="OBSERVE")
+    registered_ts_ns: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    last_seen_ts_ns: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class UsedNonceRow(Base):
+    """Persistent Ed25519 command nonces preventing replay across restarts."""
+
+    __tablename__ = "used_nonces"
+
+    nonce: Mapped[str] = mapped_column(String(64), primary_key=True)
+    exp_ts: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    used_ts_ns: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class AuditLogRow(Base):
+    """Append-only control-plane security and consent audit log."""
+
+    __tablename__ = "audit_logs"
+
+    audit_id: Mapped[str] = mapped_column(String, primary_key=True)
+    actor: Mapped[str] = mapped_column(Text, nullable=False)
+    action: Mapped[str] = mapped_column(Text, nullable=False)
+    target: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    outcome: Mapped[str] = mapped_column(Text, nullable=False)
+    detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_ts_ns: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)

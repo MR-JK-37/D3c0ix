@@ -53,6 +53,14 @@ def test_signed_command_authority_enforces_allowlist_protected_pkgs_expiry_and_r
 
 @pytest.mark.asyncio
 async def test_p3_command_endpoints(db_session_factory):
+    from sqlalchemy import text
+
+    async with db_session_factory() as db:
+        await db.execute(
+            text("TRUNCATE TABLE devices, used_nonces, audit_logs RESTART IDENTITY CASCADE")
+        )
+        await db.commit()
+
     app = create_api_app(session_factory=db_session_factory)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -60,8 +68,43 @@ async def test_p3_command_endpoints(db_session_factory):
         assert pk_resp.status_code == 200
         assert pk_resp.json()["algorithm"] == "Ed25519"
 
+        # Unauthenticated signing must fail with 401
+        unauth_resp = await client.post(
+            "/commands/sign",
+            json={
+                "action": "EVICT_UNINSTALL",
+                "target_package": "com.evil.banker",
+                "response_mode": "EVICT",
+            },
+        )
+        assert unauth_resp.status_code == 401
+
+        # Bad login -> 401
+        bad_login = await client.post(
+            "/auth/token",
+            json={"username": "admin", "password": "wrong-password"},
+        )
+        assert bad_login.status_code == 401
+
+        # Valid login -> JWT
+        login = await client.post(
+            "/auth/token",
+            json={"username": "admin", "password": "change-me-before-prod"},
+        )
+        assert login.status_code == 200
+        token = login.json()["access_token"]
+
+        # Register a physical device
+        dev_resp = await client.post(
+            "/devices/register",
+            json={"device_name": "Pixel-Android16", "android_version": "16", "privilege_tier": 0},
+        )
+        assert dev_resp.status_code == 200
+        assert dev_resp.json()["device_token"]
+
         sign_resp = await client.post(
             "/commands/sign",
+            headers={"Authorization": f"Bearer {token}"},
             json={
                 "action": "EVICT_UNINSTALL",
                 "target_package": "com.evil.banker",
@@ -75,10 +118,15 @@ async def test_p3_command_endpoints(db_session_factory):
         assert ver_resp.status_code == 200
         assert ver_resp.json()["valid"] is True
 
-        # Replay via API must return valid=False
+        # Replay via API must return valid=False (persisted in used_nonces)
         rep_resp = await client.post("/commands/verify", json=signed)
         assert rep_resp.status_code == 200
         assert rep_resp.json()["valid"] is False
+        assert rep_resp.json()["reason"] == "nonce_replayed"
+
+        audit_resp = await client.get("/audit-logs")
+        assert audit_resp.status_code == 200
+        assert len(audit_resp.json()) >= 4
 
 
 def test_ml_export_metrics_and_kotlin_parity(tmp_path):

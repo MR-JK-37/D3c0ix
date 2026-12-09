@@ -1209,3 +1209,15 @@ and closed immediately with zero bytes of response payload (confirmed by
   - `.venv/bin/ruff check decoy/honey_phone/ tests/test_p2.py` -> `All checks passed!`
   - `.venv/bin/mypy decoy/honey_phone/` -> `Success: no issues found in 3 source files`
   - `NO_PROXY=127.0.0.1,localhost .venv/bin/python -m pytest tests/test_p2.py -v` -> `5 passed in 1.66s`
+
+
+## Checkpoint 6 — Control Plane Authentication, Device Registration & Persistent Nonce Replay
+
+- **Status**: `TESTED`
+- **Files changed**: `server/models.py` (`DeviceRow`, `UsedNonceRow`, `AuditLogRow`), `migrations/versions/cf77d343298c_add_devices_used_nonces_and_audit_logs_.py`, `server/auth/jwt_auth.py` (HS256 JWT + `require_auth`), `server/api/p3_routes.py` (`POST /auth/token`, `POST /devices/register`, `GET /devices`, `GET /audit-logs`, auth-protected `POST /commands/sign`, DB-backed `POST /commands/verify`), `server/api/app.py`, `tests/test_p3.py`.
+- **Verified commands**:
+  - `.venv/bin/alembic upgrade head` -> `cf77d343298c` applied
+  - `.venv/bin/ruff check server/auth/ server/api/ tests/test_p3.py` -> `All checks passed!`
+  - `.venv/bin/mypy server/auth/ server/api/` -> `Success: no issues found in 9 source files`
+  - `NO_PROXY=127.0.0.1,localhost .venv/bin/python -m pytest tests/test_p3.py -v` -> `4 passed in 3.75s`
+- **Next**: Checkpoint 2 (Android Room persistence, backend profiles, Connection Diagnostics, explicit consent modal, validated guided uninstall, Network Security Config).
