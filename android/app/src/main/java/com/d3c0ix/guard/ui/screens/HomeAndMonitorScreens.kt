@@ -2,6 +2,7 @@ package com.d3c0ix.guard.ui.screens
 
 import android.os.Build
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -55,9 +56,12 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.d3c0ix.guard.R
 import com.d3c0ix.guard.data.ScanHistoryEntity
 import com.d3c0ix.guard.monitoring.SensorHealthReport
 import com.d3c0ix.guard.monitoring.SensorHealthStatus
@@ -142,19 +146,33 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "D3c0ix",
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = D3Colors.TextPrimary,
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_d3c0ix_logo),
+                        contentDescription = "D3c0ix Logo",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(10.dp)),
                     )
-                    Text(
-                        text = "${Build.MODEL} • Android ${Build.VERSION.RELEASE}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = D3Colors.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Column {
+                        Text(
+                            text = "D3c0ix",
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = D3Colors.TextPrimary,
+                        )
+                        Text(
+                            text = "${Build.MODEL} • Android ${Build.VERSION.RELEASE}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = D3Colors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     D3CircularIconButton(
