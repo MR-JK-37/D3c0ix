@@ -822,17 +822,56 @@ client's CNXN banner is not NUL-padded either.)
 - `cd dashboard && npm run build` -> `tsc -b && vite build` succeeded (`dist/` built in 3.84s)
 - `docker compose config -q` -> exited 0
 
+## Done (P1)
+
+**Phishing browser decoy, honey credentials, P1 server endpoints, and Android Guard Tier 0**
+
+- `decoy/phishing_browser/honey_creds.py` + `decoy/phishing_browser/service.py` —
+  `HoneyIdentityProvider` (mints unique per-link honey credentials and detects
+  cross-session reuse) and `PhishingBrowserService(DecoyService)` (isolated
+  Playwright Chromium context, login-form detection, automatic honey-credential
+  submission, redirect/script/exfil `Event` emission, and CDP `Page.startScreencast`
+  frame streaming).
+- `server/api/p1_routes.py` (mounted in `server/api/app.py`) —
+  `GET /hashes/{sha256}` (hash-first lookup), `POST /links/submit` (validates
+  `http`/`https` and runs `PhishingBrowserService`), `POST /apks/upload`
+  (enforces `consent_granted=true` — returns 403 otherwise — writes quarantined
+  sample and emits `Event`), and `WS /ws/phishing/{session_id}` (CDP screencast
+  frame relay via `PhishingFrameHub`).
+- `/android` — Kotlin + Jetpack Compose + Material3 + OkHttp client (`minSdk 26`,
+  `targetSdk 35`):
+  - In-house binary `AxmlParser.kt` (ResXMLTree + ResStringPool UTF-8/UTF-16LE),
+    in-house `DexStringParser.kt` (`dex\n035` string_ids table), and
+    `ApkInspector.kt` (ZIP + SHA-256).
+  - `OnDeviceTriageEngine.kt` — pure-Kotlin linear model inference + local IOC
+    checks + ATT&CK Mobile tags (<300 ms triage).
+  - `DecoyApiClient.kt` — hash-first lookup, link redirect, consent-gated APK
+    upload, and WebSocket screencast client.
+  - `PackageInstallReceiver.kt` — event-driven `PACKAGE_ADDED`/`PACKAGE_REPLACED`
+    watcher (no background polling).
+  - `MainActivity.kt` + `GuardViewModel.kt` — Home, Live Threat Feed, Scan
+    Detail, Decoy Live View, and Privilege & Honest Limits screens with Tier 0
+    guided uninstall (`ACTION_DELETE`).
+- `tests/test_phishing_browser.py`, `tests/test_p1_api.py`, and
+  `android/app/src/test/java/com/d3c0ix/guard/TriageAndParserTest.kt`.
+
+### P1 verified commands
+
+- `.venv/bin/ruff check decoy/phishing_browser/ server/api/ tests/test_p1_api.py tests/test_phishing_browser.py` -> `All checks passed!`
+- `NO_PROXY=127.0.0.1,localhost .venv/bin/python -m pytest tests/ -q` -> all 68 tests passing
+- `cd android && JAVA_HOME=/usr/lib/jvm/java-17-openjdk GRADLE_USER_HOME=/tmp/gradle-home gradle testDebugUnitTest assembleRelease --no-daemon` -> `BUILD SUCCESSFUL`, `app-release.apk` = `1.2M` (< 15 MB budget)
+
 ## Next
 
-**P1–P3 (mobile & extended deception scope):**
+**P2 (`honey_phone`, C2 emulator, static+dynamic analysis, origin tracing, removal playbooks, STIX/Navigator exports):**
 
-- P1: Phishing browser (`decoy/phishing_browser`), remote-browser CDP
-  streaming, honey credentials, Android Guard client Tier 0 (`/android`).
-- P2: `honey_phone` (Redroid + Frida), C2 emulator (`decoy/c2`), static +
-  dynamic APK analysis, origin tracing, removal playbooks, STIX/Navigator
-  exports.
-- P3: Privilege tiers, response modes (`OBSERVE`/`CONTAIN`/`EVICT`), Ed25519
-  signed command channel, ML training on real datasets (`/ml`).
+- `decoy/c2/` — profile-driven C2 state machine answering beacons and issuing
+  benign operator-style commands.
+- `decoy/honey_phone/` — Redroid container lifecycle via Docker SDK, fake user
+  data population, Frida hooks, full teardown.
+- `analysis/static/` + `analysis/dynamic/` + `analysis/mapping/` — static APK
+  pipeline, origin tracing, removal/recovery playbooks, STIX 2.1 & ATT&CK
+  Navigator exports.
 
 ## Blocked
 

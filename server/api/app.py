@@ -19,6 +19,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from server.api.p1_routes import create_p1_router
 from server.api.schemas import (
     CampaignListOut,
     CampaignOut,
@@ -43,6 +44,8 @@ from server.models import (
 
 def create_api_app(
     session_factory: async_sessionmaker[AsyncSession] | None = None,
+    stream_factory=None,
+    quarantine_dir=None,
 ) -> FastAPI:
     """Build the FastAPI Read API application with injectable DB session factory."""
     app = FastAPI(
@@ -60,7 +63,7 @@ def create_api_app(
         CORSMiddleware,
         allow_origins=[origin.strip() for origin in cors_origins if origin.strip()],
         allow_credentials=True,
-        allow_methods=["GET", "OPTIONS"],
+        allow_methods=["GET", "POST", "OPTIONS"],
         allow_headers=["*"],
     )
 
@@ -406,6 +409,14 @@ def create_api_app(
             attack_category_counts=attack_category_counts,
             service_event_counts=service_event_counts,
         )
+
+    app.include_router(
+        create_p1_router(
+            get_db_dep=get_db,
+            stream_factory=stream_factory,
+            quarantine_dir=quarantine_dir,
+        )
+    )
 
     return app
 

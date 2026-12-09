@@ -113,3 +113,4 @@ class EnrichedSessionOut(BaseModel):
     session: SessionOut
     classification: ClassificationOut | None = None
     risk_score: RiskScoreOut | None = None
+

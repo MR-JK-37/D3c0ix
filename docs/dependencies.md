@@ -96,3 +96,22 @@ Frontend (`dashboard/package.json`):
 | `@tanstack/react-query` | Polling/caching and async server-state management against the FastAPI Read API | MIT | Small |
 | `lucide-react` | Minimal vector icons for console navigation and status indicators | ISC | Small (tree-shaken by Vite) |
 | `vite` / `@vitejs/plugin-react` / `typescript` | Dev server, strict TypeScript checking (`tsc -b`), and production bundle | MIT / Apache-2.0 | Dev/build only |
+
+
+## P1 additions (Phishing Browser + Android Guard)
+
+Python (`pyproject.toml`):
+
+| Package | Purpose | License | Size impact |
+|---|---|---|---|
+| `playwright` | Isolated Chromium browser automation + CDP screencast streaming in `decoy/phishing_browser/service.py` | Apache-2.0 | Medium (~54 MB wheel; uses system `/usr/bin/chromium` in local/dev runs) |
+
+Android (`/android/app/build.gradle.kts`):
+
+| Package | Purpose | License | Size impact |
+|---|---|---|---|
+| `androidx.compose.*` / `material3` | Declarative UI for Guard screens (Home, Feed, Detail, Live View, Privilege/Limits) | Apache-2.0 | Small-medium (R8 minified) |
+| `androidx.activity:activity-compose` / `lifecycle-*` | Activity integration, ViewModel, `StateFlow` lifecycle collection | Apache-2.0 | Small |
+| `org.jetbrains.kotlinx:kotlinx-coroutines-android` | Non-blocking IO for hash lookup, link redirect, and APK upload | Apache-2.0 | Small |
+| `com.squareup.okhttp3:okhttp` | HTTP/multipart + WebSocket client for Decoy Twin API & CDP screencast frames | Apache-2.0 | Small |
+| `junit:junit` | Unit tests for in-house AXML/DEX parsers and triage engine (test-only) | EPL-1.0 | None in APK |

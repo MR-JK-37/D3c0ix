@@ -55,3 +55,8 @@ data/**/*.parquet
 coverage/
 .coverage
 htmlcov/
+
+# --- Android / Gradle ---
+android/.gradle/
+android/**/build/
+android/local.properties
