@@ -120,26 +120,25 @@ async def cluster_recent_sessions(
 
     now_ns = time.time_ns()
 
-    async with session_factory() as db_session:
-        async with db_session.begin():
-            for label, member_session_ids in clusters.items():
-                campaign_id = str(uuid.uuid4())
-                db_session.add(
-                    CampaignRow(
-                        campaign_id=campaign_id,
-                        name=f"campaign-cluster-{label}",
-                        session_ids=member_session_ids,
-                        first_seen_ts_ns=now_ns,
-                        last_seen_ts_ns=now_ns,
-                        pattern_summary={"cluster_label": label, "member_count": len(member_session_ids)},
-                        novelty_flag=False,
-                    )
+    async with session_factory() as db_session, db_session.begin():
+        for label, member_session_ids in clusters.items():
+            campaign_id = str(uuid.uuid4())
+            db_session.add(
+                CampaignRow(
+                    campaign_id=campaign_id,
+                    name=f"campaign-cluster-{label}",
+                    session_ids=member_session_ids,
+                    first_seen_ts_ns=now_ns,
+                    last_seen_ts_ns=now_ns,
+                    pattern_summary={"cluster_label": label, "member_count": len(member_session_ids)},
+                    novelty_flag=False,
                 )
+            )
 
-                rows = await db_session.execute(
-                    select(SessionRow).where(SessionRow.session_id.in_(member_session_ids))
-                )
-                for row in rows.scalars().all():
-                    row.campaign_id = campaign_id
+            rows = await db_session.execute(
+                select(SessionRow).where(SessionRow.session_id.in_(member_session_ids))
+            )
+            for row in rows.scalars().all():
+                row.campaign_id = campaign_id
 
     return len(vectors)

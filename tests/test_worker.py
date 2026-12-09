@@ -52,3 +52,4 @@ async def test_run_analysis_cycle_processes_persisted_sessions(db_session_factor
     summary = await run_analysis_cycle(session_factory=db_session_factory)
     assert summary["classified"] == 1
     assert summary["scored"] == 1
+

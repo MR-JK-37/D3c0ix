@@ -120,8 +120,9 @@ async def test_open_shell_request_is_never_executed_and_returns_clse(adb_service
     # nor calls os.system/eval/exec anywhere in its actual code (comments/
     # docstrings describing this safety guarantee legitimately contain
     # these words, so check line-by-line and skip comment/docstring text).
-    import decoy.adb.server as adb_module
     import inspect
+
+    import decoy.adb.server as adb_module
 
     source = inspect.getsource(adb_module)
     assert "import subprocess" not in source

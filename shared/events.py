@@ -102,7 +102,7 @@ class Event(BaseModel):
         labels: dict[str, str] | None = None,
         ingest_latency_ms: float = 0.0,
         **extra: Any,
-    ) -> "Event":
+    ) -> Event:
         """Construct an Event, computing `payload_hash`/`payload_preview`
         from a raw payload string via sha256 + the redaction helper.
         """

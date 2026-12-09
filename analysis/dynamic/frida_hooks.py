@@ -99,7 +99,8 @@ def normalize_frida_message(
     source: str = "honey_phone",
 ) -> Event:
     """Convert a Frida `send(...)` payload dict into a structured D3c0ix Event."""
-    payload = msg.get("payload") if isinstance(msg.get("payload"), dict) else msg
+    raw_payload = msg.get("payload")
+    payload: dict[str, Any] = raw_payload if isinstance(raw_payload, dict) else msg
     hook = str(payload.get("hook", "frida_unknown"))
     target = str(payload.get("target", ""))
     detail = str(payload.get("detail", ""))
@@ -112,3 +113,4 @@ def normalize_frida_message(
         raw_payload=detail,
         labels={"instrumentation": "frida", "hook": hook},
     )
+

@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import os
 import secrets
-import uuid
 
 import uvicorn
 from fastapi import FastAPI, Form, Request, Response
@@ -98,7 +97,7 @@ def _session_id(request: Request, response: Response) -> str:
     return f"{_client_source(request)}:{token}"
 
 
-def create_portal_app(service: "PortalService") -> FastAPI:
+def create_portal_app(service: PortalService) -> FastAPI:
     app = FastAPI(title="decoy-portal", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.service = service
 
@@ -118,7 +117,7 @@ def create_portal_app(service: "PortalService") -> FastAPI:
             return JSONResponse(content={"error": "service at capacity"}, status_code=503)
         try:
             return await asyncio.wait_for(call_next(request), timeout=service.max_session_seconds)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return JSONResponse(content={"error": "session timed out"}, status_code=504)
         finally:
             service.connection_released()

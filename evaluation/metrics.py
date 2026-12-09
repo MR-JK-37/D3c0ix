@@ -13,6 +13,7 @@ dependency-free, so it was chosen over adding an sklearn.metrics import.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 FALLBACK_CATEGORY = "abnormal_unknown"
@@ -103,7 +104,7 @@ def compute_classification_metrics(
     flagged = 0
     for rec in benign_records:
         predicted = classifications.get(rec.session_id)
-        if predicted is not None:  # abnormal_unknown counts as non-benign here (see docstring)
+        if predicted is not None and predicted != BENIGN_CATEGORY:  # abnormal_unknown counts as non-benign
             flagged += 1
     false_positive_rate = flagged / len(benign_records) if benign_records else 0.0
 
@@ -155,7 +156,7 @@ class BehaviouralAccuracyResult:
 
 def compute_behavioural_accuracy(
     ground_truth: dict[str, GroundTruthRecord],
-    campaign_label_by_session: dict[str, int | None],
+    campaign_label_by_session: Mapping[str, int | str | None],
 ) -> BehaviouralAccuracyResult:
     """Pairwise clustering-agreement accuracy over ground-truth ATTACK
     sessions only (clustering a single benign session against another
@@ -203,9 +204,7 @@ def compute_behavioural_accuracy(
             else:
                 different_category_pairs += 1
 
-            if same_category and predicted_same_campaign:
-                correct_pairs += 1
-            elif not same_category and not predicted_same_campaign:
+            if same_category and predicted_same_campaign or not same_category and not predicted_same_campaign:
                 correct_pairs += 1
 
     accuracy = correct_pairs / total_pairs if total_pairs else 0.0

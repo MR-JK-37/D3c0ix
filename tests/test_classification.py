@@ -81,38 +81,37 @@ async def test_classify_recent_sessions_persists_real_classification_row(
     session_id = str(uuid.uuid4())
     base_ts_ns = 1_700_000_000_000_000_000
 
-    async with db_session_factory() as db_session:
-        async with db_session.begin():
-            for i in range(5):
-                event = Event(
-                    session_id=session_id,
-                    source="198.51.100.77",
-                    service="portal",
-                    action="login_attempt",
-                    target="/login",
-                    payload_hash="hash-same-credentials",
-                    payload_preview="",
-                    features={},
-                    labels={},
-                    ts_ns=base_ts_ns + i * 5_000_000_000,
+    async with db_session_factory() as db_session, db_session.begin():
+        for i in range(5):
+            event = Event(
+                session_id=session_id,
+                source="198.51.100.77",
+                service="portal",
+                action="login_attempt",
+                target="/login",
+                payload_hash="hash-same-credentials",
+                payload_preview="",
+                features={},
+                labels={},
+                ts_ns=base_ts_ns + i * 5_000_000_000,
+            )
+            db_session.add(
+                EventRow(
+                    event_id=event.event_id,
+                    schema_version=event.schema_version,
+                    ts_ns=event.ts_ns,
+                    session_id=event.session_id,
+                    source=event.source,
+                    service=event.service,
+                    action=event.action,
+                    target=event.target,
+                    payload_hash=event.payload_hash,
+                    payload_preview=event.payload_preview,
+                    features=event.features,
+                    labels=event.labels,
+                    ingest_latency_ms=0.0,
                 )
-                db_session.add(
-                    EventRow(
-                        event_id=event.event_id,
-                        schema_version=event.schema_version,
-                        ts_ns=event.ts_ns,
-                        session_id=event.session_id,
-                        source=event.source,
-                        service=event.service,
-                        action=event.action,
-                        target=event.target,
-                        payload_hash=event.payload_hash,
-                        payload_preview=event.payload_preview,
-                        features=event.features,
-                        labels=event.labels,
-                        ingest_latency_ms=0.0,
-                    )
-                )
+            )
 
     classified_count = await classify_recent_sessions(db_session_factory)
     assert classified_count >= 1

@@ -1164,3 +1164,15 @@ and closed immediately with zero bytes of response payload (confirmed by
   - `android` `gradle testDebugUnitTest assembleRelease`: **BUILD SUCCESSFUL** (`app-release.apk` = `1.2M`).
   - `docker compose config -q`: exited `0`.
 - **Next**: Checkpoint 1 — Repair working stack (`ruff`, `mypy`, `.env.example`, `SampleRow`/hash lookup, `benign` classification & FPR, `docs/architecture.md`, CI).
+
+
+## Checkpoint 1 — Repair Existing Stack & CI
+
+- **Status**: `TESTED`
+- **Files changed**: `analysis/behaviour/clustering.py`, `analysis/dynamic/frida_hooks.py`, `analysis/novelty/detector.py`, `analysis/risk/scoring.py`, `decoy/dns/sinkhole.py`, `decoy/framework/service.py`, `decoy/phishing_browser/service.py`, `evaluation/harness.py`, `evaluation/metrics.py`, `server/ingest/consumer.py`, `server/ingest/stream.py`, `pyproject.toml`, `.env.example`, `docs/architecture.md`, `docs/ps03-metrics-report.md`, `.github/workflows/ci.yml`.
+- **Verified commands**:
+  - `.venv/bin/ruff check shared server decoy analysis ml simulators evaluation tests` -> `All checks passed!`
+  - `.venv/bin/mypy shared server decoy analysis ml evaluation` -> `Success: no issues found in 67 source files`
+  - `NO_PROXY=127.0.0.1,localhost .venv/bin/python -m pytest tests/ -q` -> `77 passed, 3 warnings in 20.27s`
+  - `NO_PROXY=127.0.0.1,localhost .venv/bin/python -m evaluation.harness --scenario smoke` -> `detection_rate=1.000 false_positive_rate=0.000 capture_completeness=1.000 throughput=40.55 events/sec`
+- **Next**: Checkpoint 2 (Android backend profiles, Room persistence, explicit per-file consent, validated guided uninstall, Network Security Config) + Checkpoint 3 (durable `samples` & `analysis_jobs` workflow).

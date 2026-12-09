@@ -148,3 +148,4 @@ async def test_api_read_endpoints_return_real_persisted_rows(db_session_factory)
         assert m["honeytoken_events"] == 1
         assert m["risk_band_counts"]["critical"] == 1
         assert m["attack_category_counts"]["honeytoken_interaction"] == 1
+

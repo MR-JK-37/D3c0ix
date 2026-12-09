@@ -48,3 +48,4 @@ class FakePhoneProfile:
 
 def build_fake_phone_profile() -> FakePhoneProfile:
     return FakePhoneProfile()
+

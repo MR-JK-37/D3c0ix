@@ -107,9 +107,8 @@ async def classify_recent_sessions(
             session_id, all_matches, is_novel=is_novel_by_session.get(session_id)
         )
 
-        async with session_factory() as db_session:
-            async with db_session.begin():
-                await persist_classification(db_session, classification)
+        async with session_factory() as db_session, db_session.begin():
+            await persist_classification(db_session, classification)
 
         classified_count += 1
 

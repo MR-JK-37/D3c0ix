@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import bisect
 import json
+import logging
 import os
 from typing import Any
 
@@ -46,6 +47,8 @@ def _event_to_fields(event: Event) -> dict[str, str]:
 def _fields_to_event(fields: dict[bytes | str, bytes | str]) -> Event:
     """Deserialize the fields of a stream entry back into an Event."""
     raw = fields.get(b"data") if b"data" in fields else fields.get("data")
+    if raw is None:
+        raise ValueError("Missing 'data' field in stream entry")
     if isinstance(raw, bytes):
         raw = raw.decode("utf-8")
     return Event.model_validate_json(raw)
@@ -104,7 +107,7 @@ class EventStream:
     async def publish_event(self, event: Event) -> str:
         """XADD the event onto the main events stream. Returns the new
         stream entry id."""
-        entry_id = await self._client.xadd(EVENTS_STREAM, _event_to_fields(event))
+        entry_id = await self._client.xadd(EVENTS_STREAM, _event_to_fields(event))  # type: ignore[arg-type]
         if isinstance(entry_id, bytes):
             entry_id = entry_id.decode("utf-8")
         return entry_id
@@ -114,7 +117,7 @@ class EventStream:
         BUSYGROUP error raised when the group already exists."""
         try:
             await self._client.xgroup_create(stream, group, id="0", mkstream=True)
-        except Exception as exc:  # noqa: BLE001 - redis raises a generic ResponseError
+        except Exception as exc:
             if "BUSYGROUP" not in str(exc):
                 raise
 
@@ -129,7 +132,7 @@ class EventStream:
         """XREADGROUP for up to `count` new entries. Returns a list of
         (entry_id, Event) tuples. Entries that fail to deserialize into an
         Event are skipped (and left unacked, so they will be redelivered)."""
-        response = await self._client.xreadgroup(
+        response: Any = await self._client.xreadgroup(
             groupname=group,
             consumername=consumer,
             streams={stream: ">"},
@@ -145,7 +148,8 @@ class EventStream:
                     entry_id = entry_id.decode("utf-8")
                 try:
                     event = _fields_to_event(fields)
-                except Exception:
+                except (ValueError, KeyError, TypeError) as exc:
+                    logging.getLogger(__name__).warning("Skipping malformed stream entry %s: %s", entry_id, exc)
                     continue
                 results.append((entry_id, event))
         return results
@@ -159,7 +163,7 @@ class EventStream:
     async def dead_letter(self, event: Event, error: str) -> str:
         """XADD the event (plus the error that caused processing to fail)
         onto the dead-letter stream. Returns the new entry id."""
-        fields: dict[str, Any] = _event_to_fields(event)
+        fields: dict[Any, Any] = dict(_event_to_fields(event))
         fields["error"] = error
         entry_id = await self._client.xadd(DEADLETTER_STREAM, fields)
         if isinstance(entry_id, bytes):
@@ -172,7 +176,7 @@ class EventStream:
     async def read_deadletter(self, count: int = 100) -> list[dict[str, Any]]:
         """Read up to `count` entries from the dead-letter stream, newest
         last, decoded into plain dicts (for tests/inspection)."""
-        entries = await self._client.xrange(DEADLETTER_STREAM, count=count)
+        entries: Any = await self._client.xrange(DEADLETTER_STREAM, count=count)
         results: list[dict[str, Any]] = []
         for entry_id, fields in entries:
             decoded: dict[str, Any] = {}

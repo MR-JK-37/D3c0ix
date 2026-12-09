@@ -51,3 +51,4 @@
 5. **Checkpoint 5**: Real HoneyPhone dynamic analysis pipeline (install, launch, logcat, Frida attach when available, timeout, teardown, honest `dynamic_analysis_unavailable` status).
 6. **Checkpoint 6**: Control plane auth (JWT user/device auth, protected `/commands/sign`, persistent DB nonce replay table, audit log table).
 7. **Checkpoint 7–8**: `docker-compose.dev.yml` + `docker-compose.prod.yml` (Caddy TLS), `docs/cloud-provider-comparison.md`, `docs/deployment-runbook.md`, `docs/threat-model.md`, `docs/privilege-matrix.md`, full verification & PS03 report.
+

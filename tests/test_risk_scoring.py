@@ -5,10 +5,8 @@ with known expected score ranges/bands.
 
 from __future__ import annotations
 
-import pytest
-
-from analysis.classification.classifier import Classification
 from analysis.behaviour.features import SessionVector
+from analysis.classification.classifier import Classification
 from analysis.novelty.detector import NoveltyResult
 from analysis.risk.scoring import risk_score
 

@@ -31,10 +31,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install Python deps & run ruff
+      - name: Install Python deps & run ruff + mypy + unit tests
         run: |
           pip install -e ".[dev]"
           ruff check shared server decoy analysis ml simulators evaluation tests
+          mypy shared server decoy analysis ml evaluation
+          pytest tests/test_events.py tests/test_rules.py tests/test_behaviour_features.py tests/test_clustering.py tests/test_novelty.py tests/test_risk_scoring.py tests/test_decoy_framework.py tests/test_p3.py -v
 
   dashboard-build:
     runs-on: ubuntu-latest

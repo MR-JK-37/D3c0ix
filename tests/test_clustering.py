@@ -10,18 +10,18 @@ from analysis.behaviour.features import SessionVector
 
 
 def make_vector(**overrides: float) -> SessionVector:
-    base = dict(
-        request_rate=1.0,
-        mean_inter_arrival_ms=1000.0,
-        stddev_inter_arrival_ms=100.0,
-        path_entropy=1.0,
-        error_ratio=0.0,
-        unique_endpoints=2.0,
-        payload_size_mean=10.0,
-        payload_size_stddev=1.0,
-        timing_regularity=0.1,
-        event_count=5.0,
-    )
+    base = {
+        "request_rate": 1.0,
+        "mean_inter_arrival_ms": 1000.0,
+        "stddev_inter_arrival_ms": 100.0,
+        "path_entropy": 1.0,
+        "error_ratio": 0.0,
+        "unique_endpoints": 2.0,
+        "payload_size_mean": 10.0,
+        "payload_size_stddev": 1.0,
+        "timing_regularity": 0.1,
+        "event_count": 5.0,
+    }
     base.update(overrides)
     return SessionVector(**base)
 

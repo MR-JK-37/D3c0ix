@@ -16,42 +16,47 @@ from analysis.behaviour.clustering import cluster_recent_sessions
 from analysis.classification.pipeline import classify_recent_sessions
 from analysis.novelty.detector import detect_novelty_for_recent_sessions
 from analysis.risk.scoring import score_recent_sessions
-from server.models import CampaignRow, ClassificationRow, EventRow, RiskScoreRow, SessionRow
+from server.models import (
+    CampaignRow,
+    ClassificationRow,
+    EventRow,
+    RiskScoreRow,
+    SessionRow,
+)
 from shared.events import Event
 
 
 async def _insert_events(db_session_factory, session_id: str, events: list[Event]) -> None:
-    async with db_session_factory() as db_session:
-        async with db_session.begin():
-            for event in events:
-                db_session.add(
-                    EventRow(
-                        event_id=event.event_id,
-                        schema_version=event.schema_version,
-                        ts_ns=event.ts_ns,
-                        session_id=event.session_id,
-                        source=event.source,
-                        service=event.service,
-                        action=event.action,
-                        target=event.target,
-                        payload_hash=event.payload_hash,
-                        payload_preview=event.payload_preview,
-                        features=event.features,
-                        labels=event.labels,
-                        ingest_latency_ms=0.0,
-                    )
-                )
+    async with db_session_factory() as db_session, db_session.begin():
+        for event in events:
             db_session.add(
-                SessionRow(
-                    session_id=session_id,
-                    source=events[0].source,
-                    first_seen_ts_ns=events[0].ts_ns,
-                    last_seen_ts_ns=events[-1].ts_ns,
-                    service_set=[events[0].service],
-                    event_count=len(events),
-                    status="open",
+                EventRow(
+                    event_id=event.event_id,
+                    schema_version=event.schema_version,
+                    ts_ns=event.ts_ns,
+                    session_id=event.session_id,
+                    source=event.source,
+                    service=event.service,
+                    action=event.action,
+                    target=event.target,
+                    payload_hash=event.payload_hash,
+                    payload_preview=event.payload_preview,
+                    features=event.features,
+                    labels=event.labels,
+                    ingest_latency_ms=0.0,
                 )
             )
+        db_session.add(
+            SessionRow(
+                session_id=session_id,
+                source=events[0].source,
+                first_seen_ts_ns=events[0].ts_ns,
+                last_seen_ts_ns=events[-1].ts_ns,
+                service_set=[events[0].service],
+                event_count=len(events),
+                status="open",
+            )
+        )
 
 
 def _brute_force_events(session_id: str, base_ts_ns: int) -> list[Event]:

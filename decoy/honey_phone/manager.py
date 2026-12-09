@@ -166,3 +166,4 @@ class HoneyPhoneManager:
                     container.remove(force=True)
                 except DockerException as exc:
                     logger.debug("container remove error: %s", exc)
+

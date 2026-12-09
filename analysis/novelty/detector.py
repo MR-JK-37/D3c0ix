@@ -143,7 +143,7 @@ class NoveltyDetector:
         distinct from (but consistent with) the rule engine's own
         catch-all category.
         """
-        if self._model is None:
+        if self._model is None or self.threshold is None:
             raise RuntimeError("NoveltyDetector.score called before fit()")
 
         array = vector.to_array().reshape(1, -1)
@@ -197,30 +197,29 @@ async def detect_novelty_for_recent_sessions(
     scored_count = 0
     now_ns = time.time_ns()
 
-    async with session_factory() as db_session:
-        async with db_session.begin():
-            rows = await db_session.execute(
-                select(ClassificationRow).where(
-                    ClassificationRow.session_id.in_(list(vectors.keys()))
-                )
+    async with session_factory() as db_session, db_session.begin():
+        rows = await db_session.execute(
+            select(ClassificationRow).where(
+                ClassificationRow.session_id.in_(list(vectors.keys()))
             )
-            classification_by_session = {row.session_id: row for row in rows.scalars().all()}
+        )
+        classification_by_session = {row.session_id: row for row in rows.scalars().all()}
 
-            for session_id, vector in vectors.items():
-                classification_row = classification_by_session.get(session_id)
-                if classification_row is None:
-                    continue
+        for session_id, vector in vectors.items():
+            classification_row = classification_by_session.get(session_id)
+            if classification_row is None:
+                continue
 
-                rule_matched = classification_row.attack_type != "abnormal_unknown"
-                result = detector.score(vector, rule_matched=rule_matched)
+            rule_matched = classification_row.attack_type != "abnormal_unknown"
+            result = detector.score(vector, rule_matched=rule_matched)
 
-                classification_row.novelty = {
-                    "anomaly_score": result.anomaly_score,
-                    "is_novel": result.is_novel,
-                    "previously_unseen": result.previously_unseen,
-                    "top_contributing_features": result.top_contributing_features,
-                    "scored_ts_ns": now_ns,
-                }
-                scored_count += 1
+            classification_row.novelty = {
+                "anomaly_score": result.anomaly_score,
+                "is_novel": result.is_novel,
+                "previously_unseen": result.previously_unseen,
+                "top_contributing_features": result.top_contributing_features,
+                "scored_ts_ns": now_ns,
+            }
+            scored_count += 1
 
     return scored_count

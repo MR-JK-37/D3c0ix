@@ -105,7 +105,7 @@ def build_response(transaction_id: int, qname: str, qtype: int, qclass: int, sin
 
 
 class _DNSProtocol(asyncio.DatagramProtocol):
-    def __init__(self, service: "DNSSinkhole") -> None:
+    def __init__(self, service: DNSSinkhole) -> None:
         self._service = service
         self._transport: asyncio.DatagramTransport | None = None
 
@@ -113,7 +113,8 @@ class _DNSProtocol(asyncio.DatagramProtocol):
         self._transport = transport  # type: ignore[assignment]
 
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
-        asyncio.ensure_future(self._service._on_datagram(self._transport, data, addr))
+        if self._transport is not None:
+            asyncio.ensure_future(self._service._on_datagram(self._transport, data, addr))
 
     def error_received(self, exc: Exception) -> None:  # pragma: no cover - defensive
         return

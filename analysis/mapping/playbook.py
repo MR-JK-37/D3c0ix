@@ -83,3 +83,4 @@ def build_removal_playbook(
         factory_reset_recommended=factory_reset,
         factory_reset_criteria=criteria,
     )
+

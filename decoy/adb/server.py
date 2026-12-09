@@ -146,7 +146,7 @@ class ADBServer(DecoyService):
         try:
             while True:
                 header_raw = await reader.readexactly(FRAME_HEADER_SIZE)
-                command, arg0, arg1, data_len, _data_crc32, _magic = parse_header(header_raw)
+                command, arg0, _arg1, data_len, _data_crc32, _magic = parse_header(header_raw)
                 data_len = min(data_len, MAX_PAYLOAD)
                 payload = b""
                 if data_len:

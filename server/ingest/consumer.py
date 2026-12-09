@@ -33,51 +33,50 @@ async def process_event(session_factory: async_sessionmaker[AsyncSession], event
     Raises on any underlying database error; callers (run_once/run_forever)
     are responsible for routing failures to the dead-letter stream.
     """
-    async with session_factory() as db_session:
-        async with db_session.begin():
-            existing = await db_session.get(SessionRow, event.session_id)
-            if existing is None:
-                service_set = [event.service]
-                db_session.add(
-                    SessionRow(
-                        session_id=event.session_id,
-                        source=event.source,
-                        first_seen_ts_ns=event.ts_ns,
-                        last_seen_ts_ns=event.ts_ns,
-                        service_set=service_set,
-                        event_count=1,
-                        status="open",
-                    )
-                )
-            else:
-                service_set = list(existing.service_set or [])
-                if event.service not in service_set:
-                    service_set.append(event.service)
-                existing.last_seen_ts_ns = max(existing.last_seen_ts_ns, event.ts_ns)
-                existing.first_seen_ts_ns = min(existing.first_seen_ts_ns, event.ts_ns)
-                existing.service_set = service_set
-                existing.event_count = existing.event_count + 1
-
-            stmt = (
-                pg_insert(EventRow)
-                .values(
-                    event_id=event.event_id,
-                    schema_version=event.schema_version,
-                    ts_ns=event.ts_ns,
+    async with session_factory() as db_session, db_session.begin():
+        existing = await db_session.get(SessionRow, event.session_id)
+        if existing is None:
+            service_set = [event.service]
+            db_session.add(
+                SessionRow(
                     session_id=event.session_id,
                     source=event.source,
-                    service=event.service,
-                    action=event.action,
-                    target=event.target,
-                    payload_hash=event.payload_hash,
-                    payload_preview=event.payload_preview,
-                    features=event.features,
-                    labels=event.labels,
-                    ingest_latency_ms=event.ingest_latency_ms,
+                    first_seen_ts_ns=event.ts_ns,
+                    last_seen_ts_ns=event.ts_ns,
+                    service_set=service_set,
+                    event_count=1,
+                    status="open",
                 )
-                .on_conflict_do_nothing(index_elements=["event_id"])
             )
-            await db_session.execute(stmt)
+        else:
+            service_set = list(existing.service_set or [])
+            if event.service not in service_set:
+                service_set.append(event.service)
+            existing.last_seen_ts_ns = max(existing.last_seen_ts_ns, event.ts_ns)
+            existing.first_seen_ts_ns = min(existing.first_seen_ts_ns, event.ts_ns)
+            existing.service_set = service_set
+            existing.event_count = existing.event_count + 1
+
+        stmt = (
+            pg_insert(EventRow)
+            .values(
+                event_id=event.event_id,
+                schema_version=event.schema_version,
+                ts_ns=event.ts_ns,
+                session_id=event.session_id,
+                source=event.source,
+                service=event.service,
+                action=event.action,
+                target=event.target,
+                payload_hash=event.payload_hash,
+                payload_preview=event.payload_preview,
+                features=event.features,
+                labels=event.labels,
+                ingest_latency_ms=event.ingest_latency_ms,
+            )
+            .on_conflict_do_nothing(index_elements=["event_id"])
+        )
+        await db_session.execute(stmt)
 
 
 class IngestConsumer:
@@ -117,8 +116,8 @@ class IngestConsumer:
             try:
                 await process_event_fn(self.session_factory, event)
                 self.histogram.observe(event.ingest_latency_ms)
-            except Exception as exc:  # noqa: BLE001 - must never crash the loop
-                logger.exception("Failed to process event %s: %s", event.event_id, exc)
+            except Exception as exc:
+                logger.exception("Failed to process event %s", event.event_id)
                 await self.stream.dead_letter(event, str(exc))
             finally:
                 await self.stream.ack(self.group, [entry_id])
@@ -146,8 +145,8 @@ class IngestConsumer:
                 try:
                     await process_event_fn(self.session_factory, event)
                     self.histogram.observe(event.ingest_latency_ms)
-                except Exception as exc:  # noqa: BLE001
-                    logger.exception("Failed to process event %s: %s", event.event_id, exc)
+                except Exception as exc:
+                    logger.exception("Failed to process event %s", event.event_id)
                     await self.stream.dead_letter(event, str(exc))
                 finally:
                     await self.stream.ack(self.group, [entry_id])

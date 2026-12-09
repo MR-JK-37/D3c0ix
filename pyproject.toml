@@ -46,3 +46,12 @@ testpaths = ["tests"]
 markers = [
     "slow: full end-to-end integration test (real decoys, real Redis/Postgres, real simulators) — slower than the rest of the suite but still run by a plain `pytest tests/`.",
 ]
+
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = false
+
+[[tool.mypy.overrides]]
+module = ["sklearn.*", "docker.*", "yaml.*"]
+ignore_missing_imports = true

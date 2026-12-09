@@ -65,9 +65,8 @@ def record_ground_truth(
         record.update(extra)
 
     line = json.dumps(record)
-    with _write_lock:
-        with open(resolved_path, "a", encoding="utf-8") as f:
-            f.write(line + "\n")
+    with _write_lock, open(resolved_path, "a", encoding="utf-8") as f:
+        f.write(line + "\n")
 
     return record
 

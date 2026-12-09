@@ -93,7 +93,7 @@ class TCPCatchAllSniffer(DecoyService):
         session_id = f"{source}:{id(writer)}"
         try:
             first_bytes = await asyncio.wait_for(reader.read(READ_BYTES), timeout=READ_TIMEOUT_SECONDS)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             first_bytes = b""
 
         protocol = fingerprint(first_bytes)

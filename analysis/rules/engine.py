@@ -130,7 +130,7 @@ class RuleEngine:
         ]
 
     @classmethod
-    def load_from_directory(cls, directory: str | Path) -> "RuleEngine":
+    def load_from_directory(cls, directory: str | Path) -> RuleEngine:
         directory_path = Path(directory)
         yaml_paths = sorted(directory_path.glob("*.yaml")) + sorted(directory_path.glob("*.yml"))
         if not yaml_paths:

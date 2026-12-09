@@ -273,3 +273,4 @@ async def test_p2_mapping_exports_and_api_routes(db_session_factory, tmp_path):
         nav_resp = await client.get(f"/sessions/{sid}/navigator")
         assert nav_resp.status_code == 200
         assert nav_resp.json()["domain"] == "mobile-attack"
+

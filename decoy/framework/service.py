@@ -24,6 +24,8 @@ from __future__ import annotations
 import abc
 import asyncio
 import os
+from collections.abc import Coroutine
+from typing import Any
 
 from server.ingest.stream import EventStream
 from shared.events import Event
@@ -111,13 +113,13 @@ class DecoyService(abc.ABC):
         if self._active_connections > 0:
             self._active_connections -= 1
 
-    async def run_with_session_limit(self, coro: "asyncio.Future|asyncio.coroutines.Coroutine") -> None:
+    async def run_with_session_limit(self, coro: Coroutine[Any, Any, Any]) -> None:
         """Run `coro` under a `max_session_seconds` timeout, forcibly
         cancelling it (and swallowing the resulting TimeoutError) if it
         runs longer than allowed."""
         try:
             await asyncio.wait_for(coro, timeout=self.max_session_seconds)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return
 
     async def emit(self, event: Event) -> None:

@@ -287,8 +287,9 @@ class PhishingBrowserService(DecoyService):
                     shot = await page.screenshot(type="jpeg", quality=60)
                     import base64
 
-                    last_frame[0] = base64.b64encode(shot).decode("ascii")
-                    await frame_callback(session_id, last_frame[0])
+                    encoded = base64.b64encode(shot).decode("ascii")
+                    last_frame[0] = encoded
+                    await frame_callback(session_id, encoded)
 
                 result_holder.append(
                     PhishingInspectionResult(

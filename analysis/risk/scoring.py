@@ -20,13 +20,12 @@ session, within what Phase 3's data already exposes).
 
 from __future__ import annotations
 
+import time
+import uuid
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
-
-import time
-import uuid
 
 import yaml
 from sqlalchemy import select
@@ -132,23 +131,23 @@ def risk_score(
     contributors: list[tuple[float, str]] = [
         (
             rule_severity_contribution,
-            f"{classification.attack_category} rule-classified "
-            f"(severity base {severity_base}, contribution {rule_severity_contribution:.1f})",
+            (f"{classification.attack_category} rule-classified "
+            f"(severity base {severity_base}, contribution {rule_severity_contribution:.1f})"),
         ),
         (
             capability_breadth_contribution,
-            f"{distinct_categories} distinct rule capabilities matched "
-            f"(contribution {capability_breadth_contribution:.1f})",
+            (f"{distinct_categories} distinct rule capabilities matched "
+            f"(contribution {capability_breadth_contribution:.1f})"),
         ),
         (
             repetition_contribution,
-            f"{int(vector.event_count)} events in session "
-            f"(contribution {repetition_contribution:.1f})",
+            (f"{int(vector.event_count)} events in session "
+            f"(contribution {repetition_contribution:.1f})"),
         ),
         (
             novelty_contribution,
-            f"novelty anomaly score {novelty.anomaly_score:.2f} "
-            f"(contribution {novelty_contribution:.1f})",
+            (f"novelty anomaly score {novelty.anomaly_score:.2f} "
+            f"(contribution {novelty_contribution:.1f})"),
         ),
     ]
     contributors = [c for c in contributors if c[0] > 0]
@@ -282,37 +281,36 @@ async def score_recent_sessions(
             )
 
     scored_count = 0
-    async with session_factory() as db_session:
-        async with db_session.begin():
-            for session_id in vectors:
-                score = risk_score(
-                    session_id,
-                    classifications[session_id],
-                    vectors[session_id],
-                    novelty_results[session_id],
-                    config_path=config_path,
-                )
+    async with session_factory() as db_session, db_session.begin():
+        for session_id, vector in vectors.items():
+            score = risk_score(
+                session_id,
+                classifications[session_id],
+                vector,
+                novelty_results[session_id],
+                config_path=config_path,
+            )
 
-                existing = await db_session.scalar(
-                    select(RiskScoreRow).where(RiskScoreRow.session_id == session_id)
-                )
-                if existing is None:
-                    db_session.add(
-                        RiskScoreRow(
-                            risk_score_id=str(uuid.uuid4()),
-                            session_id=session_id,
-                            score=score.score,
-                            severity=score.band,
-                            contributing_factors={"top_contributors": score.top_contributors},
-                            created_ts_ns=score.evaluated_at_ts_ns,
-                        )
+            existing = await db_session.scalar(
+                select(RiskScoreRow).where(RiskScoreRow.session_id == session_id)
+            )
+            if existing is None:
+                db_session.add(
+                    RiskScoreRow(
+                        risk_score_id=str(uuid.uuid4()),
+                        session_id=session_id,
+                        score=score.score,
+                        severity=score.band,
+                        contributing_factors={"top_contributors": score.top_contributors},
+                        created_ts_ns=score.evaluated_at_ts_ns,
                     )
-                else:
-                    existing.score = score.score
-                    existing.severity = score.band
-                    existing.contributing_factors = {"top_contributors": score.top_contributors}
-                    existing.created_ts_ns = score.evaluated_at_ts_ns
+                )
+            else:
+                existing.score = score.score
+                existing.severity = score.band
+                existing.contributing_factors = {"top_contributors": score.top_contributors}
+                existing.created_ts_ns = score.evaluated_at_ts_ns
 
-                scored_count += 1
+            scored_count += 1
 
     return scored_count

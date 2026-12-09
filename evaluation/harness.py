@@ -42,8 +42,8 @@ import redis.asyncio as redis_asyncio
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from analysis.classification.pipeline import classify_recent_sessions
 from analysis.behaviour.clustering import cluster_recent_sessions
+from analysis.classification.pipeline import classify_recent_sessions
 from analysis.novelty.detector import detect_novelty_for_recent_sessions
 from analysis.risk.scoring import score_recent_sessions
 from decoy.adb.server import ADBServer
@@ -51,8 +51,8 @@ from decoy.dns.sinkhole import DNSSinkhole
 from decoy.portal.app import PortalService
 from decoy.tcp_catchall.sniffer import TCPCatchAllSniffer
 from evaluation.metrics import (
-    ClassificationMetrics,
     BehaviouralAccuracyResult,
+    ClassificationMetrics,
     compute_behavioural_accuracy,
     compute_capture_completeness,
     compute_classification_metrics,
@@ -272,16 +272,16 @@ async def run_scenario(scenario: Scenario, *, runs_dir: Path | None = None) -> E
         stop_event.set()
         try:
             await asyncio.wait_for(consumer_task, timeout=5.0)
-        except (asyncio.TimeoutError, asyncio.CancelledError):
+        except (TimeoutError, asyncio.CancelledError):
             consumer_task.cancel()
         await consumer_stream.close()
         await asyncio.gather(portal.stop(), adb.stop(), dns.stop(), tcp.stop())
         await asyncio.gather(portal.close(), adb.close(), dns.close(), tcp.close())
 
     # --- Phase 3/4 pipelines, for real, against the real DB state ---
-    classification_start_ns = time.time_ns()
+    time.time_ns()
     await classify_recent_sessions(session_factory)
-    classification_end_ns = time.time_ns()
+    time.time_ns()
     await cluster_recent_sessions(session_factory)
     await detect_novelty_for_recent_sessions(session_factory)
     await score_recent_sessions(session_factory)
@@ -324,10 +324,10 @@ async def run_scenario(scenario: Scenario, *, runs_dir: Path | None = None) -> E
 
     classification_latencies_ms: list[float] = []
     for session_id, created_ts_ns in classification_created_ts_by_session.items():
-        ingested_ts_ns = latest_ingested_ts_by_session.get(session_id)
-        if ingested_ts_ns is None:
+        latest_ingested = latest_ingested_ts_by_session.get(session_id)
+        if latest_ingested is None:
             continue
-        classification_latencies_ms.append(max(0.0, (created_ts_ns - ingested_ts_ns) / 1e6))
+        classification_latencies_ms.append(max(0.0, (created_ts_ns - latest_ingested) / 1e6))
     mean_classification_latency_ms = (
         statistics.fmean(classification_latencies_ms) if classification_latencies_ms else 0.0
     )
@@ -370,7 +370,7 @@ def _git_commit_hash() -> str:
         return subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parent.parent, text=True
         ).strip()
-    except Exception:
+    except (subprocess.SubprocessError, OSError):
         return "unknown"
 
 

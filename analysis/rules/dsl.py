@@ -109,7 +109,7 @@ class Rule(BaseModel):
     sequence: list[str] | None = None
 
     @model_validator(mode="after")
-    def _validate_shape(self) -> "Rule":
+    def _validate_shape(self) -> Rule:
         if not self.conditions:
             raise ValueError(f"rule {self.id!r} must have at least one condition")
         return self

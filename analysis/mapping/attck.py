@@ -62,3 +62,4 @@ def map_to_attck_mobile(
         _add("T1407", "Download New Code at Runtime", "Defense Evasion", "Dynamic Frida hook observed DexClassLoader")
 
     return list(mappings.values())
+
