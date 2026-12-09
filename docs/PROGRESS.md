@@ -94,19 +94,100 @@ only, per plan.
   pytest-asyncio, httpx, mypy, ruff, testcontainers (installed but not
   used for this run — see `docs/dependencies.md`).
 
+## Done (Phase 2)
+
+**Decoy framework + portal/adb/dns/tcp-catchall services**
+
+- `decoy/framework/service.py` — abstract `DecoyService` base class
+  providing: `connection_admitted()`/`connection_released()`
+  (max-connections enforcement, reject+log when at capacity),
+  `run_with_session_limit()` (wraps per-connection work in
+  `asyncio.wait_for(..., timeout=max_session_seconds)`), `emit()` (the
+  ONLY outbound call any decoy makes — publishes an `Event` onto the
+  Phase 1 `EventStream`), and `health()`. Concrete subclasses implement
+  `start()`/`stop()`.
+- `decoy/portal/app.py` (`PortalService`) + `decoy/portal/honeytokens.py`
+  — FastAPI decoy login portal (`GET /`, `GET /login`, `POST /login`) and
+  a small fake REST API (`GET /api/users`, `GET /api/accounts/{id}`),
+  served via an embedded `uvicorn.Server` task so it runs standalone
+  (`python -m decoy.portal.app`) or inside a test process. `POST /login`
+  always returns a generic "Invalid username or password." (HTTP 401)
+  regardless of whether the submitted username matches a honey account in
+  `honeytokens.py` — a match only sets `labels["honeytoken_used"]="true"`
+  on the logged `Event`, never grants access or reveals the match in the
+  response.
+- `decoy/adb/server.py` (`ADBServer`) — real ADB-over-TCP wire framing
+  (24-byte header: command/arg0/arg1/data_len/data_crc32/magic, magic =
+  command XOR 0xFFFFFFFF). Responds to `CNXN` with a fake device banner;
+  logs `AUTH` attempts and closes; for `OPEN` requesting a `shell:`-style
+  service, logs the exact requested command string
+  (`action="adb_shell_request"`) and replies `CLSE` — **never** spawns a
+  shell, subprocess, or touches the filesystem (verified by a test that
+  inspects the module source for `subprocess`/`os.system(`/`eval(`/`exec(`).
+- `decoy/dns/sinkhole.py` (`DNSSinkhole`) — hand-rolled RFC 1035 subset:
+  parses the 12-byte header + length-prefixed-label QNAME + QTYPE/QCLASS,
+  and replies with a correct response (QR=1, RA=1, RCODE=0, question
+  echoed, one A-record answer pointing at the configurable sinkhole IP,
+  default `127.0.0.1`). Never forwards queries anywhere.
+- `decoy/tcp_catchall/sniffer.py` (`TCPCatchAllSniffer`) — accepts any TCP
+  connection, reads up to 256 bytes with a 2s timeout, fingerprints the
+  protocol heuristically (`http`/`tls_client_hello`/`ssh_banner`/
+  `unknown_binary`), logs an `Event`, and closes with no response payload
+  and no forwarding.
+- Every logged interaction in all four services constructs its `Event`
+  via `Event.from_raw_payload()` from `shared/events.py` (Phase 1) — no
+  parallel event constructor was introduced.
+- Each service is independently runnable: `python -m decoy.portal.app`,
+  `python -m decoy.adb.server`, `python -m decoy.dns.sinkhole`,
+  `python -m decoy.tcp_catchall.sniffer` (all already had
+  `if __name__ == "__main__":` entry points; verified working, see smoke
+  tests below).
+- **Bug found and fixed during this phase**: `decoy/portal/app.py` uses
+  FastAPI's `Form(...)` for `POST /login`, which requires the
+  `python-multipart` package at route-registration time. It was not
+  declared in `pyproject.toml` (only `uvicorn` had been added), so
+  starting the portal / running its tests failed with
+  `RuntimeError: Form data requires "python-multipart" to be installed`.
+  Fixed by adding `python-multipart>=0.0.9` to `pyproject.toml`'s
+  dependencies and installing it (see `docs/dependencies.md`).
+- `tests/test_decoy_framework.py` — 6 pure unit tests against a trivial
+  concrete `DecoyService` subclass: health() fields, start/stop sets
+  `running`, connection-limit admit/reject at capacity, release
+  decrements and floors at zero, release frees capacity for a new admit,
+  and `run_with_session_limit` actually cancels a coroutine that outlives
+  the session timeout.
+- `tests/test_decoy_portal.py`, `tests/test_decoy_adb.py`,
+  `tests/test_decoy_dns.py`, `tests/test_decoy_tcp_catchall.py` — real
+  integration tests: `httpx.AsyncClient` / real `socket`/UDP sockets
+  against actually-running service instances on fixed test ports
+  (adb=8070 in-process-start variant used 15037 for the manual smoke test
+  below; automated tests use adb=8070, dns=8071 UDP, tcp_catchall=8072,
+  portal=8073 — chosen to avoid the service defaults and the host's own
+  `adb` process already bound to 5037), with `Event`s verified by
+  draining the real Redis stream (`xrange` over `decoix:events`, same
+  stream/consumer machinery as Phase 1). No protocol mocking: ADB frames
+  and DNS packets are hand-built/parsed independently of the
+  implementation's own helpers so a bug in those helpers could not hide a
+  protocol mismatch.
+- Blocking raw-socket calls (`socket.recv`/`recvfrom`/`create_connection`)
+  inside the `pytest-asyncio` tests are run via `asyncio.to_thread(...)`
+  rather than called directly — calling them directly on the test's own
+  event-loop thread blocks that thread and starves the server coroutine
+  running on the same loop (discovered via real `TimeoutError` failures
+  the first time the suite was run; fixed in all four socket-based test
+  files).
+
 ## Next
 
-**Phase 2: Decoy framework + portal/adb/dns/tcp services**
+**Phase 3: rule engine + classification**
 
-- Build the decoy service framework that normalizes inbound interactions
-  (web login attempts, fake REST API calls, fake-ADB shell commands, DNS
-  queries, raw TCP connections) into `Event` records and publishes them
-  via `EventStream.publish_event`.
-- Implement the portal decoy (fake web login), API decoy (fake REST),
-  ADB-protocol decoy, DNS sinkhole, and TCP catch-all decoy per
-  `docs/architecture.md`'s component diagram.
-- Wire each decoy's event emission into the Phase 1 ingest pipeline and
-  confirm end-to-end: decoy interaction -> Redis Streams -> Postgres rows.
+- Rule engine that flags known-bad patterns across interaction events
+  (brute force, payload signatures, command sequences) — PS03 item 3.
+- Per-session attack-type classification with a confidence score — PS03
+  item 4.
+- Wire rule engine + classifier outputs into the `classifications` /
+  `risk_scores` tables already defined in `docs/architecture.md` /
+  `server/models.py`.
 
 ## Blocked
 
@@ -206,3 +287,134 @@ tests/test_ingest.py::test_latency_histogram_records_observations PASSED [100%]
 
 ============================== 13 passed in 1.09s ==============================
 ```
+
+### Phase 2 verified commands
+
+Infra reused from Phase 1 (same `decoix-valkey` on 127.0.0.1:6379,
+`decoix-postgres-test` on 127.0.0.1:5432, both already running Docker
+containers).
+
+Full suite (Phase 1's 13 tests + Phase 2's 14 new tests, all real —
+real sockets/HTTP against really-running service instances, real Redis
+stream draining):
+
+```
+$ .venv/bin/python -m pytest tests/ -v
+============================= test session starts ==============================
+platform linux -- Python 3.12.13, pytest-9.2.0, pluggy-1.7.0 -- /home/mr1jk1/Documents/INTRAHACKATHON/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/mr1jk1/Documents/INTRAHACKATHON
+configfile: pyproject.toml
+plugins: anyio-4.16.0, asyncio-1.5.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 27 items
+
+tests/test_decoy_adb.py::test_cnxn_handshake_returns_real_cnxn_frame_and_logs_event PASSED [  3%]
+tests/test_decoy_adb.py::test_open_shell_request_is_never_executed_and_returns_clse PASSED [  7%]
+tests/test_decoy_dns.py::test_a_record_query_returns_sinkhole_answer_and_logs_event PASSED [ 11%]
+tests/test_decoy_framework.py::test_health_snapshot_fields PASSED        [ 14%]
+tests/test_decoy_framework.py::test_start_sets_running PASSED            [ 18%]
+tests/test_decoy_framework.py::test_connection_admitted_enforces_max_connections PASSED [ 22%]
+tests/test_decoy_framework.py::test_connection_released_decrements_and_floors_at_zero PASSED [ 25%]
+tests/test_decoy_framework.py::test_release_frees_capacity_for_new_admit PASSED [ 29%]
+tests/test_decoy_framework.py::test_run_with_session_limit_cancels_long_running_coro PASSED [ 33%]
+tests/test_decoy_portal.py::test_honey_account_login_is_tagged_but_response_is_generic PASSED [ 37%]
+tests/test_decoy_portal.py::test_non_honey_login_is_not_tagged_and_also_generic PASSED [ 40%]
+tests/test_decoy_portal.py::test_api_users_read_is_logged_as_event PASSED [ 44%]
+tests/test_decoy_tcp_catchall.py::test_http_looking_bytes_are_fingerprinted_and_connection_closed PASSED [ 48%]
+tests/test_decoy_tcp_catchall.py::test_unknown_binary_bytes_are_fingerprinted_unknown PASSED [ 51%]
+tests/test_events.py::test_payload_hash_is_deterministic_sha256 PASSED   [ 55%]
+tests/test_events.py::test_payload_hash_matches_hashlib_directly PASSED  [ 59%]
+tests/test_events.py::test_redact_payload_masks_long_hex_token PASSED    [ 62%]
+tests/test_events.py::test_redact_payload_masks_jwt_like_string PASSED   [ 66%]
+tests/test_events.py::test_redact_payload_truncates_long_payloads PASSED [ 70%]
+tests/test_events.py::test_redact_payload_handles_empty_and_none PASSED  [ 74%]
+tests/test_events.py::test_event_from_raw_payload_computes_hash_and_preview PASSED [ 77%]
+tests/test_events.py::test_event_defaults_are_sensible PASSED            [ 81%]
+tests/test_events.py::test_event_round_trips_through_json PASSED         [ 85%]
+tests/test_ingest.py::test_publish_and_consume_lands_exact_row_count PASSED [ 88%]
+tests/test_ingest.py::test_duplicate_delivery_is_idempotent PASSED       [ 92%]
+tests/test_ingest.py::test_failed_processing_lands_in_deadletter_and_is_acked PASSED [ 96%]
+tests/test_ingest.py::test_latency_histogram_records_observations PASSED [100%]
+
+============================== 27 passed in 2.42s ==============================
+```
+
+Manual smoke tests — each service started standalone via its
+`python -m` entry point, hit with a real client, then stopped:
+
+**Portal** (`PORTAL_PORT=8081 .venv/bin/python -m decoy.portal.app`):
+
+```
+$ curl -s -i http://127.0.0.1:8081/ | head -5
+HTTP/1.1 200 OK
+date: Wed, 09 Dec 2026 12:15:42 GMT
+server: uvicorn
+content-length: 1490
+content-type: text/html; charset=utf-8
+
+$ curl -s -i -X POST http://127.0.0.1:8081/login -d "username=admin&password=Summer2024!" | head -4
+HTTP/1.1 401 Unauthorized
+date: Wed, 09 Dec 2026 12:15:42 GMT
+server: uvicorn
+content-length: 1519
+
+$ curl -s http://127.0.0.1:8081/api/users
+{"users":[{"id":1,"username":"jsmith","full_name":"John Smith","department":"Finance"},{"id":2,"username":"agarcia","full_name":"Ana Garcia","department":"Engineering"},{"id":3,"username":"bwilliams","full_name":"Brian Williams","department":"Operations"}]}
+
+$ curl -s http://127.0.0.1:8081/api/accounts/acct-1001
+{"account_id":"acct-1001","owner":"jsmith","balance_usd":18420.55,"status":"active"}
+```
+
+`admin`/`Summer2024!` is a honey account (`decoy/portal/honeytokens.py`);
+the response is still a generic 401 — the login never succeeds and the
+response never reveals the honeytoken match.
+
+**ADB decoy** (`ADB_PORT=15037 .venv/bin/python -m decoy.adb.server`,
+non-default port used only because the host's real `adb` daemon already
+owns 5037):
+
+```
+$ python3 -c '
+import socket, struct, zlib
+def frame(cmd, a0, a1, payload=b""):
+    magic = struct.unpack("<I", cmd)[0] ^ 0xFFFFFFFF
+    crc = zlib.crc32(payload) & 0xFFFFFFFF
+    return struct.pack("<4sIIIII", cmd, a0, a1, len(payload), crc, magic) + payload
+...(CNXN handshake, then OPEN shell:cat /etc/passwd)...
+'
+CNXN resp command: b'CNXN' arg0: 0x1000000 data_len: 82
+payload: b'device::ro.product.name=decoy;ro.product.model=DecoyPhone;ro.product.device=decoy\x00'
+OPEN resp command: b'CLSE' echoed local_id arg1: 7 data_len: 0
+```
+
+A real `CNXN` frame (correct magic = command XOR 0xFFFFFFFF) got a real
+`CNXN` reply with a fake device banner; `OPEN shell:cat /etc/passwd` got
+`CLSE` with the local_id echoed — `/etc/passwd` was never read, no shell
+was ever spawned.
+
+**DNS sinkhole** (`DNS_PORT=18071 .venv/bin/python -m decoy.dns.sinkhole`):
+
+```
+$ python3 -c '... build a real A-record query for "malware.example.test", send over UDP ...'
+txid: 0xabcd QR bit: 1 RA bit: 1 RCODE: 0 ancount: 1
+raw response hex: abcd80800001000100000000076d616c77617265076578616d706c6504746573740000010001c00c000100010000003c00047f000001
+```
+
+`7f000001` at the tail of the RDATA is `127.0.0.1` — the configured
+sinkhole IP. QR=1/RA=1/RCODE=0 and the question is echoed, exactly per
+the implemented subset of RFC 1035.
+
+**TCP catch-all** (`TCP_CATCHALL_PORT=18099 .venv/bin/python -m decoy.tcp_catchall.sniffer`):
+
+```
+$ printf 'GET / HTTP/1.1\r\n\r\n' | nc 127.0.0.1 18099; echo "exit: $?"
+exit: 0
+$ printf 'SSH-2.0-OpenSSH_8.9\r\n' | nc 127.0.0.1 18099; echo "exit: $?"
+exit: 0
+```
+
+Both connections were accepted, read, fingerprinted (`http` and
+`ssh_banner` respectively per `decoy/tcp_catchall/sniffer.py::fingerprint()`),
+and closed immediately with zero bytes of response payload (confirmed by
+`nc` printing nothing before exiting 0) — no echo, no forwarding.

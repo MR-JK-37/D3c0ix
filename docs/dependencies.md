@@ -33,3 +33,14 @@ Phase 1 note: `testcontainers` is installed and importable (verified via
 started Docker containers (`valkey/valkey:8` on 6379, `postgres:16` on
 5432) instead, since they were already up and reachable before the test
 run and reusing them avoided double-provisioning the same ports.
+
+## Phase 2 additions
+
+| Package | Purpose | License | Size impact |
+|---|---|---|---|
+| uvicorn | ASGI server used to run the decoy portal (`decoy/portal/app.py`'s FastAPI sub-app) both standalone (`python -m decoy.portal.app`) and embedded in tests via `uvicorn.Server.serve()` run as an asyncio task | BSD-3-Clause | Small |
+| python-multipart | Required by FastAPI/Starlette to parse `application/x-www-form-urlencoded` and multipart bodies — needed because `decoy/portal/app.py`'s `POST /login` route declares `username`/`password` as `Form(...)` fields. Missing this dependency was found and fixed during Phase 2 (FastAPI raised `RuntimeError: Form data requires "python-multipart" to be installed` at route-registration time until it was added) | Apache-2.0 | Small |
+
+Both verified via `pip show <package>` against the actual installed
+wheel's `License-Expression` metadata field, confirmed against the
+upstream `LICENSE` file bundled in each wheel.
