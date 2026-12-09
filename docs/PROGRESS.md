@@ -1148,3 +1148,19 @@ Both connections were accepted, read, fingerprinted (`http` and
 `ssh_banner` respectively per `decoy/tcp_catchall/sniffer.py::fingerprint()`),
 and closed immediately with zero bytes of response payload (confirmed by
 `nc` printing nothing before exiting 0) — no echo, no forwarding.
+
+
+---
+
+## Checkpoint 0 — Baseline & Forensic Audit (`d0bf328`)
+
+- **Status**: `TESTED` (baseline captured honestly; 11 findings reproduced).
+- **Files added**: `docs/repository-audit.md`.
+- **Verified baseline**:
+  - `pytest tests/ -q`: 77 passed (with `NO_PROXY=127.0.0.1,localhost`).
+  - `ruff check shared server decoy analysis ml simulators evaluation tests`: **45 errors** (CI failing).
+  - `mypy shared server decoy analysis ml evaluation`: **26 errors in 12 files**.
+  - `dashboard` `npm run lint && npm run build`: **0 errors**.
+  - `android` `gradle testDebugUnitTest assembleRelease`: **BUILD SUCCESSFUL** (`app-release.apk` = `1.2M`).
+  - `docker compose config -q`: exited `0`.
+- **Next**: Checkpoint 1 — Repair working stack (`ruff`, `mypy`, `.env.example`, `SampleRow`/hash lookup, `benign` classification & FPR, `docs/architecture.md`, CI).
