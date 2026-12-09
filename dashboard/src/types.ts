@@ -97,3 +97,12 @@ export interface Ps03Metrics {
   service_event_counts: Record<string, number>;
 }
 
+
+export interface DeviceItem {
+  device_id: string;
+  device_name: string;
+  android_version: string;
+  privilege_tier: number;
+  response_mode: string;
+  registered_ts_ns: number;
+}

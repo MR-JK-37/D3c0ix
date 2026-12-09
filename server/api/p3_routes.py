@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.auth.jwt_auth import create_access_token, require_auth
 from server.auth.signed_commands import SignedCommand, SignedCommandAuthority
-from server.models import AuditLogRow, DeviceRow, UsedNonceRow
+from server.models import AuditLogRow, DeviceRow, EventRow, SessionRow, UsedNonceRow
 
 
 class TokenRequest(BaseModel):
@@ -60,6 +60,25 @@ class SignedCommandPayload(BaseModel):
 class VerifyCommandResponse(BaseModel):
     valid: bool
     reason: str
+
+
+class DeviceTelemetryItem(BaseModel):
+    event_id: str = Field(min_length=1)
+    event_ts: int
+    event_type: str
+    sensor_id: str
+    source_package: str | None = None
+    destination_host: str | None = None
+    destination_ip: str | None = None
+    destination_port: int | None = None
+    protocol: str | None = None
+    payload_hash: str | None = None
+    sanitised_metadata: str = ""
+
+
+class DeviceTelemetryBatchResponse(BaseModel):
+    accepted: int
+    duplicates: int
 
 
 def create_p3_router(
@@ -287,5 +306,74 @@ def create_p3_router(
         )
         await db.commit()
         return VerifyCommandResponse(valid=valid, reason=reason)
+
+    @router.post(
+        "/v1/devices/{device_id}/events/batch",
+        response_model=DeviceTelemetryBatchResponse,
+    )
+    async def ingest_device_events_batch(
+        device_id: str,
+        events: list[DeviceTelemetryItem],
+        db: Annotated[AsyncSession, Depends(get_db_dep)],
+        claims: Annotated[dict[str, Any], Depends(require_auth)],
+    ) -> DeviceTelemetryBatchResponse:
+        if claims.get("role") == "device" and claims.get("device_id") != device_id:
+            raise HTTPException(status_code=403, detail="Device token does not match device_id")
+        if len(events) > 200:
+            raise HTTPException(status_code=400, detail="Batch size exceeds limit of 200 events")
+
+        session_id = f"device:{device_id}"
+        accepted = 0
+        duplicates = 0
+        now_ns = time.time_ns()
+
+        sess = (
+            await db.execute(select(SessionRow).where(SessionRow.session_id == session_id))
+        ).scalar_one_or_none()
+        if sess is None:
+            sess = SessionRow(
+                session_id=session_id,
+                source=device_id,
+                first_seen_ts_ns=now_ns,
+                last_seen_ts_ns=now_ns,
+                service_set=["android_guard"],
+                event_count=0,
+                status="open",
+            )
+            db.add(sess)
+
+        for item in events:
+            existing = (
+                await db.execute(select(EventRow.event_id).where(EventRow.event_id == item.event_id))
+            ).scalar_one_or_none()
+            if existing is not None:
+                duplicates += 1
+                continue
+            db.add(
+                EventRow(
+                    event_id=item.event_id,
+                    schema_version=1,
+                    ts_ns=item.event_ts * 1_000_000,
+                    session_id=session_id,
+                    source=device_id,
+                    service=item.sensor_id,
+                    action=item.event_type,
+                    target=item.destination_host or item.source_package or "",
+                    payload_hash=item.payload_hash or "",
+                    payload_preview=item.sanitised_metadata[:256],
+                    features={},
+                    labels={
+                        "protocol": item.protocol or "",
+                        "destination_ip": item.destination_ip or "",
+                    },
+                    ingest_latency_ms=0.0,
+                )
+            )
+            accepted += 1
+
+        sess.event_count += accepted
+        sess.last_seen_ts_ns = now_ns
+        await db.commit()
+        return DeviceTelemetryBatchResponse(accepted=accepted, duplicates=duplicates)
 
     return router

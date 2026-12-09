@@ -1,5 +1,6 @@
 import type {
   CampaignItem,
+  DeviceItem,
   EnrichedSession,
   EventItem,
   Ps03Metrics,
@@ -47,6 +48,10 @@ export function fetchCampaigns(
 
 export function fetchPs03Metrics(): Promise<Ps03Metrics> {
   return fetchJson<Ps03Metrics>("/metrics/ps03");
+}
+
+export function fetchDevices(): Promise<DeviceItem[]> {
+  return fetchJson<DeviceItem[]>("/devices");
 }
 
 export function formatNs(tsNs: number): string {

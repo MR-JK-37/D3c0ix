@@ -12,6 +12,7 @@ import {
 import {
   API_BASE_URL,
   fetchCampaigns,
+  fetchDevices,
   fetchEnrichedSessions,
   fetchPs03Metrics,
   fetchRecentEvents,
@@ -20,7 +21,7 @@ import {
 } from "./api";
 import type { EventItem } from "./types";
 
-type TabId = "overview" | "sessions" | "campaigns" | "metrics";
+type TabId = "overview" | "sessions" | "campaigns" | "devices" | "metrics";
 
 function severityBadgeClass(severity?: string): string {
   switch (severity) {
@@ -100,6 +101,11 @@ export default function App() {
   const campaignsQuery = useQuery({
     queryKey: ["campaigns"],
     queryFn: () => fetchCampaigns(50),
+  });
+
+  const devicesQuery = useQuery({
+    queryKey: ["devices"],
+    queryFn: fetchDevices,
   });
 
   const sessionEventsQuery = useQuery({
@@ -182,6 +188,12 @@ export default function App() {
             onClick={() => setTab("campaigns")}
           >
             <GitBranch size={15} /> Campaigns
+          </button>
+          <button
+            className={`tab ${tab === "devices" ? "active" : ""}`}
+            onClick={() => setTab("devices")}
+          >
+            <Layers size={15} /> Devices
           </button>
           <button
             className={`tab ${tab === "metrics" ? "active" : ""}`}
@@ -470,6 +482,47 @@ export default function App() {
                         <span className="badge badge-neutral">Known</span>
                       )}
                     </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
+
+      {tab === "devices" && (
+        <div className="panel">
+          <div className="panel-header">
+            <h3 className="panel-title">Registered Android Guard Devices</h3>
+            <span className="muted mono">
+              {(devicesQuery.data ?? []).length} devices
+            </span>
+          </div>
+          {(devicesQuery.data ?? []).length === 0 ? (
+            <p className="muted">
+              No Android Guard devices registered yet.
+            </p>
+          ) : (
+            <table>
+              <thead>
+                <tr>
+                  <th>Device Name</th>
+                  <th>Android</th>
+                  <th>Privilege Tier</th>
+                  <th>Response Mode</th>
+                  <th>Registered</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(devicesQuery.data ?? []).map((d) => (
+                  <tr key={d.device_id}>
+                    <td>
+                      <strong>{d.device_name}</strong>
+                    </td>
+                    <td className="mono">{d.android_version || "—"}</td>
+                    <td className="mono">Tier {d.privilege_tier}</td>
+                    <td>{d.response_mode}</td>
+                    <td className="mono">{formatNs(d.registered_ts_ns)}</td>
                   </tr>
                 ))}
               </tbody>

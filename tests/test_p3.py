@@ -128,6 +128,37 @@ async def test_p3_command_endpoints(db_session_factory):
         assert audit_resp.status_code == 200
         assert len(audit_resp.json()) >= 4
 
+        # Device telemetry batch ingestion (idempotent)
+        dev_token = dev_resp.json()["device_token"]
+        dev_id = dev_resp.json()["device_id"]
+        batch = [
+            {
+                "event_id": "ev-live-1",
+                "event_ts": 1_700_000_000_000,
+                "event_type": "DNS_QUERY",
+                "sensor_id": "vpn_dns_monitor",
+                "destination_host": "malware.example.test",
+                "destination_ip": "1.1.1.1",
+                "destination_port": 53,
+                "protocol": "UDP",
+                "sanitised_metadata": "blocked=true",
+            }
+        ]
+        b1 = await client.post(
+            f"/v1/devices/{dev_id}/events/batch",
+            headers={"Authorization": f"Bearer {dev_token}"},
+            json=batch,
+        )
+        assert b1.status_code == 200
+        assert b1.json()["accepted"] == 1
+        b2 = await client.post(
+            f"/v1/devices/{dev_id}/events/batch",
+            headers={"Authorization": f"Bearer {dev_token}"},
+            json=batch,
+        )
+        assert b2.status_code == 200
+        assert b2.json()["duplicates"] == 1
+
 
 def test_ml_export_metrics_and_kotlin_parity(tmp_path):
     results = train_and_export(out_dir=tmp_path)

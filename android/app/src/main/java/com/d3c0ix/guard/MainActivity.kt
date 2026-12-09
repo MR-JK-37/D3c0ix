@@ -1,8 +1,12 @@
 package com.d3c0ix.guard
 
+import android.Manifest
 import android.content.Intent
 import android.net.Uri
+import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -48,6 +52,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.d3c0ix.guard.data.ScanHistoryEntity
+import com.d3c0ix.guard.monitoring.persistence.MonitoringEventEntity
+import com.d3c0ix.guard.monitoring.services.D3c0ixVpnService
 import com.d3c0ix.guard.network.BackendProfile
 import com.d3c0ix.guard.network.BackendValidationResult
 import com.d3c0ix.guard.network.CloudHashLookup
@@ -68,7 +74,13 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 val uiState by viewModel.state.collectAsStateWithLifecycle()
                 val history by viewModel.historyFeed.collectAsStateWithLifecycle()
-                GuardApp(uiState = uiState, history = history, viewModel = viewModel)
+                val monitoringEvents by viewModel.monitoringEvents.collectAsStateWithLifecycle()
+                GuardApp(
+                    uiState = uiState,
+                    history = history,
+                    monitoringEvents = monitoringEvents,
+                    viewModel = viewModel,
+                )
             }
         }
     }
@@ -99,6 +111,7 @@ class MainActivity : ComponentActivity() {
 fun GuardApp(
     uiState: GuardUiState,
     history: List<ScanHistoryEntity>,
+    monitoringEvents: List<MonitoringEventEntity>,
     viewModel: GuardViewModel,
 ) {
     val context = LocalContext.current
@@ -109,6 +122,15 @@ fun GuardApp(
                 viewModel.triageApkBytes(uri.lastPathSegment ?: "selected.apk", bytes)
             }
         }
+    }
+    val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        viewModel.refreshSensorHealth()
+    }
+    val vpnConsentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            context.startForegroundService(Intent(context, D3c0ixVpnService::class.java))
+        }
+        viewModel.refreshSensorHealth()
     }
 
     if (uiState.showConsentDialog && uiState.pendingConsent != null) {
@@ -176,6 +198,40 @@ fun GuardApp(
                     onBackendChange = viewModel::updateBackendUrl,
                     onInspectUrl = { viewModel.triageUrl(uiState.urlInput) },
                     onPickApk = { apkPicker.launch(arrayOf("application/vnd.android.package-archive", "*/*")) },
+                )
+                GuardTab.SENSORS -> SensorsScreen(
+                    uiState = uiState,
+                    monitoringEvents = monitoringEvents,
+                    onAcceptDisclosure = viewModel::acceptMonitoringDisclosure,
+                    onRequestNotifPerm = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    },
+                    onOpenUsageSettings = {
+                        context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                    },
+                    onStartVpn = {
+                        val prep = VpnService.prepare(context)
+                        if (prep != null) {
+                            vpnConsentLauncher.launch(prep)
+                        } else {
+                            context.startForegroundService(Intent(context, D3c0ixVpnService::class.java))
+                            viewModel.refreshSensorHealth()
+                        }
+                    },
+                    onStopVpn = {
+                        context.startService(
+                            Intent(context, D3c0ixVpnService::class.java).setAction(D3c0ixVpnService.ACTION_STOP)
+                        )
+                        viewModel.refreshSensorHealth()
+                    },
+                    onOpenNotifListenerSettings = {
+                        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                    },
+                    onToggleNotifSensor = { viewModel.setNotificationSensorEnabled(!uiState.notificationsSensorEnabled) },
+                    onPollNow = viewModel::runSensorPollNow,
+                    onRefreshHealth = viewModel::refreshSensorHealth,
                 )
                 GuardTab.FEED -> FeedScreen(
                     items = history,
@@ -415,6 +471,92 @@ private fun PrivilegeAndLimitsScreen(
         if (!selectedPkg.isNullOrBlank() && !selectedPkg.startsWith("http")) {
             Button(onClick = { onGuidedUninstall(selectedPkg) }) {
                 Text("Guided Uninstall ($selectedPkg)")
+            }
+        }
+    }
+}
+
+@Composable
+private fun SensorsScreen(
+    uiState: GuardUiState,
+    monitoringEvents: List<MonitoringEventEntity>,
+    onAcceptDisclosure: () -> Unit,
+    onRequestNotifPerm: () -> Unit,
+    onOpenUsageSettings: () -> Unit,
+    onStartVpn: () -> Unit,
+    onStopVpn: () -> Unit,
+    onOpenNotifListenerSettings: () -> Unit,
+    onToggleNotifSensor: () -> Unit,
+    onPollNow: () -> Unit,
+    onRefreshHealth: () -> Unit,
+) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            Text("Permission Onboarding & Sensor Health", fontWeight = FontWeight.Bold)
+        }
+        if (!uiState.disclosureAccepted) {
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Monitoring Disclosure", fontWeight = FontWeight.Bold)
+                        Text("D3c0ix monitors only supported stock Android signals: app inventory, package changes, incremental usage transitions, optional metadata-only notifications, and local DNS queries via VPN (no TLS decryption).")
+                        Text("Raw telemetry stays local by default; APKs require per-file consent.")
+                        Button(onClick = onAcceptDisclosure) {
+                            Text("Accept Monitoring Disclosure")
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = onRequestNotifPerm) { Text("1. Alerts Perm") }
+                OutlinedButton(onClick = onOpenUsageSettings) { Text("2. Usage Access") }
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Button(onClick = onStartVpn, enabled = uiState.disclosureAccepted) { Text("3. Start VPN DNS") }
+                OutlinedButton(onClick = onStopVpn) { Text("Stop VPN") }
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = onOpenNotifListenerSettings) { Text("4. Notif Listener") }
+                OutlinedButton(onClick = onToggleNotifSensor) {
+                    Text(if (uiState.notificationsSensorEnabled) "Disable Notif Meta" else "Enable Notif Meta")
+                }
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Button(onClick = onPollNow, enabled = uiState.disclosureAccepted) { Text("Collect Telemetry Now") }
+                OutlinedButton(onClick = onRefreshHealth) { Text("Verify Sensors") }
+            }
+        }
+        items(uiState.sensorHealth) { report ->
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                    Text("${report.displayName}: ${report.status}", fontWeight = FontWeight.SemiBold)
+                    Text(report.detail, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+        item {
+            Text("Recent Local Telemetry (${monitoringEvents.size})", fontWeight = FontWeight.Bold)
+        }
+        items(monitoringEvents.take(20), key = { it.eventId }) { ev ->
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                    Text("${ev.eventType} [${ev.sensorId}]", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        listOfNotNull(ev.sourcePackage, ev.destinationHost, ev.destinationIp).joinToString(" -> "),
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    if (ev.sanitisedMetadata.isNotBlank()) {
+                        Text(ev.sanitisedMetadata, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
             }
         }
     }

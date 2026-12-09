@@ -9,6 +9,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.d3c0ix.guard.data.GuardDatabase
 import com.d3c0ix.guard.data.ScanHistoryEntity
+import com.d3c0ix.guard.monitoring.MonitoringCoordinator
+import com.d3c0ix.guard.monitoring.SensorHealthReport
+import com.d3c0ix.guard.monitoring.persistence.MonitoringDatabase
+import com.d3c0ix.guard.monitoring.persistence.MonitoringEventEntity
 import com.d3c0ix.guard.network.BackendEndpoint
 import com.d3c0ix.guard.network.BackendProfile
 import com.d3c0ix.guard.network.BackendValidationResult
@@ -34,6 +38,7 @@ import java.util.UUID
 
 enum class GuardTab {
     HOME,
+    SENSORS,
     FEED,
     DETAIL,
     LIVE_VIEW,
@@ -66,6 +71,9 @@ data class GuardUiState(
     val cloudLinkInspection: CloudLinkInspection? = null,
     val liveFrameBitmap: Bitmap? = null,
     val diagnostic: ConnectionDiagnostic? = null,
+    val sensorHealth: List<SensorHealthReport> = emptyList(),
+    val disclosureAccepted: Boolean = false,
+    val notificationsSensorEnabled: Boolean = false,
     val statusMessage: String = "Ready — Tier 0 offline-capable triage active (<300 ms).",
     val isBusy: Boolean = false,
 )
@@ -73,6 +81,7 @@ data class GuardUiState(
 class GuardViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("d3c0ix_prefs", Context.MODE_PRIVATE)
     private val dao = GuardDatabase.getInstance(app).scanHistoryDao()
+    private val monitoringDao = MonitoringDatabase.getInstance(app).monitoringEventDao()
 
     private val initialProfile = runCatching {
         BackendProfile.valueOf(
@@ -104,9 +113,55 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
     val historyFeed: StateFlow<List<ScanHistoryEntity>> = dao.observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val monitoringEvents: StateFlow<List<MonitoringEventEntity>> = monitoringDao.observeRecent()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     private var activeWs: WebSocket? = null
 
+    fun refreshSensorHealth() {
+        val reports = MonitoringCoordinator.checkAllSensorHealth(getApplication())
+        val disc = prefs.getBoolean("disclosure_accepted", false)
+        val notifOn = prefs.getBoolean("sensor_notifications_enabled", false)
+        _state.update {
+            it.copy(
+                sensorHealth = reports,
+                disclosureAccepted = disc,
+                notificationsSensorEnabled = notifOn,
+            )
+        }
+    }
+
+    fun acceptMonitoringDisclosure() {
+        prefs.edit().putBoolean("disclosure_accepted", true).apply()
+        _state.update {
+            it.copy(
+                disclosureAccepted = true,
+                statusMessage = "Monitoring disclosure accepted. Enable desired sensors below.",
+            )
+        }
+    }
+
+    fun setNotificationSensorEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("sensor_notifications_enabled", enabled).apply()
+        if (!enabled) {
+            viewModelScope.launch(crashGuard) {
+                monitoringDao.deleteBySensor("notification_metadata")
+            }
+        }
+        refreshSensorHealth()
+    }
+
+    fun runSensorPollNow() {
+        val deviceId = prefs.getString("device_id", "local-android") ?: "local-android"
+        viewModelScope.launch(crashGuard) {
+            val count = MonitoringCoordinator.runIncrementalPoll(getApplication(), deviceId)
+            refreshSensorHealth()
+            _state.update { it.copy(statusMessage = "Collected $count telemetry event(s) locally.") }
+        }
+    }
+
     fun selectTab(tab: GuardTab) {
+        if (tab == GuardTab.SENSORS) refreshSensorHealth()
         _state.update { it.copy(activeTab = tab) }
     }
 
