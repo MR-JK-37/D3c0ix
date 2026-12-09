@@ -336,16 +336,243 @@ tests/test_rules.py::test_honeytoken_interaction_negative_does_not_fire_without_
 ============================== 44 passed in 2.51s ==============================
 ```
 
+## Done (Phase 4)
+
+**Session behaviour vectors, novelty detection, and risk scoring**
+
+- `analysis/behaviour/features.py` — pure `session_vector(events) ->
+  SessionVector` (Pydantic model, named float fields, not a bare numpy
+  array): `request_rate` (events/sec, epsilon-duration guard for
+  single-event sessions), `mean_inter_arrival_ms`/`stddev_inter_arrival_ms`,
+  `path_entropy` (Shannon entropy base-2 over `target` distribution),
+  `error_ratio`, `unique_endpoints`, `payload_size_mean`/`payload_size_stddev`,
+  `timing_regularity` (coefficient of variation of inter-arrival times),
+  `event_count`. `SessionVector.to_array()` exposes a fixed, documented
+  `FEATURE_ORDER` for scikit-learn. Two honestly-documented P0
+  limitations/conventions (see the module docstring for the full
+  rationale): (1) **error_ratio convention** — no decoy service sets an
+  explicit `labels["outcome"]` as of Phase 3 (only `labels["honeytoken_used"]`
+  exists), so this module adds a minimal heuristic: `action` containing
+  `failed`/`rejected`/`invalid`/`malformed` counts as an error (matches
+  real action values like `connection_rejected_limit`,
+  `dns_malformed_query`); (2) **payload_size proxy** — Phase 1's redaction
+  design never stores the raw payload, so payload size is approximated by
+  `len(payload_preview)`, a lossy proxy capped at 256 chars.
+- `analysis/behaviour/clustering.py` — `cluster_campaigns(vectors) ->
+  {session_id: cluster_label}` using `sklearn.cluster.HDBSCAN` (verified
+  importable at the installed scikit-learn 1.9.1, well above the
+  `>=1.3` requirement for this import path — no substitute clusterer
+  used). `DEFAULT_MIN_CLUSTER_SIZE = 2`, documented as deliberately small
+  for honeypot/simulator-scale P0 data. `cluster_recent_sessions()`
+  persists one `CampaignRow` per non-noise cluster (reusing its existing
+  `session_ids` JSONB column from Phase 1) and sets the new
+  `SessionRow.campaign_id` reverse-lookup column for each clustered
+  session.
+- `analysis/novelty/detector.py` — `NoveltyDetector` wrapping
+  `sklearn.ensemble.IsolationForest`, self-supervised on whatever session
+  vectors have been observed so far (no labelled baseline in P0).
+  `anomaly_score` convention: higher = more anomalous (negated from
+  `score_samples()`'s "lower = more abnormal" convention). **Threshold
+  calibration**: sklearn's own `contamination="auto"` offset was
+  empirically verified to misbehave at this project's small sample sizes
+  (flagged a large fraction of ordinary baseline points as anomalous), so
+  `fit()` auto-calibrates a `mean + 3*stddev` threshold from the
+  baseline's own score distribution instead — documented as a simple,
+  non-formal calibration, not a statistical guarantee.
+  `top_contributing_features` is an honestly-documented z-score
+  approximation (top-3 features by `|z-score|` against the baseline's
+  per-feature mean/stddev) — explicitly NOT real IsolationForest
+  path-length attribution (SHAP-style attribution isn't available for
+  IsolationForest and wasn't implemented as a false substitute).
+  `previously_unseen` (PS03 item 6's explicit flag) requires both
+  `is_novel` AND the caller-supplied `rule_matched=False` (i.e. Phase 3's
+  `abnormal_unknown` fallback). `detect_novelty_for_recent_sessions()`
+  persists the full `NoveltyResult` into `ClassificationRow.novelty`
+  (JSONB column added by this phase's migration).
+- `analysis/risk/config.yaml` + `analysis/risk/scoring.py` — risk-scoring
+  weights/thresholds as real YAML config (loaded once via
+  `functools.lru_cache`, not hardcoded in Python or re-parsed per call):
+  rule-severity base scores (10/30/60/90 for low/medium/high/critical),
+  capability-breadth weight (distinct matched rule ids — see scoring.py's
+  docstring for why this stands in for "distinct attack_categories/services
+  touched" given Phase 3's `Classification` shape), repetition weight
+  (event_count), novelty weight, and two explicitly-zero weights
+  (honey-credential reuse, reputation) with documented P0 rationale (no
+  phishing browser / no external reputation feed yet). Band thresholds:
+  low <25, medium <50, high <75, critical >=75. `risk_score()` is pure
+  (`RiskScore`: `score`, `band`, `top_contributors` ranked by actual
+  weighted contribution, not arbitrary order). `score_recent_sessions()`
+  re-derives each session's classification + vector + novelty (scoring
+  novelty across the whole in-scope batch, consistent with the novelty
+  detector's "baseline is whatever's been observed so far" convention)
+  and upserts one `RiskScoreRow` per session (`score`/`severity`/
+  `contributing_factors` — all pre-existing Phase 1 columns, no new
+  migration needed here).
+- Migration `6b92d441cc98` (alembic autogenerate, verified against the
+  real `decoix-postgres-test` container): adds `classifications.novelty`
+  (JSONB, `NOT NULL DEFAULT '{}'::jsonb` via `server_default` so the
+  existing rows from Phase 3's test runs didn't violate the new NOT NULL
+  constraint — alembic's autogenerated migration needed this one manual
+  fix, since a bare `ADD COLUMN ... NOT NULL` with no default fails
+  against a non-empty table) and `sessions.campaign_id` (nullable String,
+  indexed).
+- `tests/test_behaviour_features.py` — 5 pure unit tests: hand-computed
+  request_rate/inter-arrival mean+stddev/path_entropy/error_ratio/
+  payload_size stats against a 3-event fixture with known timestamps/
+  targets, single-event epsilon-duration guard, empty-list `ValueError`,
+  `to_array()`/`FEATURE_ORDER` consistency, and the documented
+  error-action-marker heuristic against real decoy action strings.
+- `tests/test_clustering.py` — 3 pure unit tests: two behaviourally
+  well-separated synthetic clusters (4 members each) plus one extreme
+  outlier — asserts internal-cluster-label consistency, cross-cluster
+  label distinctness, and outlier exclusion from both real clusters
+  (never asserting exact label values, since HDBSCAN labels are
+  arbitrary integers); below-`min_cluster_size` input returns all-noise;
+  empty input returns an empty map.
+- `tests/test_novelty.py` — 4 pure unit tests: a 30-point continuous
+  synthetic baseline (seeded RNG, not a short modulo cycle — a cyclical
+  baseline with few distinct points was tried first and made
+  IsolationForest behave unpredictably at this sample size, documented in
+  the detector module) scores an in-distribution vector `is_novel=False`
+  and a clearly out-of-distribution vector `is_novel=True` with a
+  non-empty, <=3-length `top_contributing_features`; `previously_unseen`
+  requires both novel and unmatched; `fit()`/`score()` precondition
+  errors.
+- `tests/test_risk_scoring.py` — 4 pure unit tests: a critical-severity
+  rule match + high novelty lands in the `critical` band with the rule
+  contribution ranked first; zero rule matches + zero novelty lands in
+  `low`; `top_contributors` ranking is proven to be by actual weighted
+  value (novelty outranks a near-zero repetition contribution) rather
+  than declaration order; an extreme combination still clamps to
+  `[0, 100]`.
+- `tests/test_phase4_integration.py` — 1 real-Postgres integration test
+  (same `db_session_factory` pattern as Phases 1-3): inserts real
+  `EventRow`/`SessionRow` data for 2 brute-force-pattern sessions + 2
+  benign-pattern sessions, runs Phase 3's `classify_recent_sessions()`
+  then all three Phase 4 pipelines (`cluster_recent_sessions()`,
+  `detect_novelty_for_recent_sessions()`, `score_recent_sessions()`), and
+  asserts real persisted rows: a `ClassificationRow.novelty` populated
+  with `anomaly_score`/`top_contributing_features`, a `RiskScoreRow` with
+  a real score/band/`top_contributors`, and at least one real
+  `CampaignRow` containing one of the test sessions plus the matching
+  `SessionRow.campaign_id` reverse-lookup set. (Needed 2 members on each
+  behavioural side, not 2-vs-1, for HDBSCAN to reliably form two
+  non-noise clusters at this sample size — verified empirically and
+  documented inline in the test.)
+- No new dependencies — `scikit-learn`/`numpy`/`pyyaml` were already
+  installed from Phase 0/1; see `docs/dependencies.md`'s new "Phase 4
+  dependency verification" section for the exact versions checked.
+
+### Phase 4 verified commands
+
+Full suite (Phases 1-3's 44 + Phase 4's 17 new = 61 tests, all real — the
+new pure tests have no DB/Redis access, and `test_phase4_integration.py`
+runs against the real `decoix-postgres-test` container):
+
+```
+$ .venv/bin/python -m pytest tests/ -v
+============================= test session starts ==============================
+platform linux -- Python 3.12.13, pytest-9.2.0, pluggy-1.7.0 -- /home/mr1jk1/Documents/INTRAHACKATHON/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/mr1jk1/Documents/INTRAHACKATHON
+configfile: pyproject.toml
+plugins: anyio-4.16.0, asyncio-1.5.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 61 items
+
+tests/test_behaviour_features.py::test_session_vector_hand_computed_values PASSED [  1%]
+tests/test_behaviour_features.py::test_session_vector_single_event_uses_epsilon_duration_and_zero_stats PASSED [  3%]
+tests/test_behaviour_features.py::test_session_vector_empty_list_raises PASSED [  4%]
+tests/test_behaviour_features.py::test_to_array_matches_feature_order PASSED [  6%]
+tests/test_behaviour_features.py::test_error_action_markers_detect_known_decoy_action_values PASSED [  8%]
+tests/test_classification.py::test_classify_session_falls_back_to_abnormal_unknown_with_no_matches PASSED [  9%]
+tests/test_classification.py::test_classify_session_picks_highest_severity_category PASSED [ 11%]
+tests/test_classification.py::test_classify_session_breaks_ties_by_category_priority PASSED [ 13%]
+tests/test_classification.py::test_classify_session_confidence_scales_with_match_count_and_caps_at_1 PASSED [ 14%]
+tests/test_classification.py::test_classify_recent_sessions_persists_real_classification_row PASSED [ 16%]
+tests/test_clustering.py::test_cluster_campaigns_groups_two_separated_clusters_and_isolates_outlier PASSED [ 18%]
+tests/test_clustering.py::test_cluster_campaigns_below_min_cluster_size_returns_all_noise PASSED [ 19%]
+tests/test_clustering.py::test_cluster_campaigns_empty_input_returns_empty_map PASSED [ 21%]
+tests/test_decoy_adb.py::test_cnxn_handshake_returns_real_cnxn_frame_and_logs_event PASSED [ 22%]
+tests/test_decoy_adb.py::test_open_shell_request_is_never_executed_and_returns_clse PASSED [ 24%]
+tests/test_decoy_dns.py::test_a_record_query_returns_sinkhole_answer_and_logs_event PASSED [ 26%]
+tests/test_decoy_framework.py::test_health_snapshot_fields PASSED        [ 27%]
+tests/test_decoy_framework.py::test_start_sets_running PASSED            [ 29%]
+tests/test_decoy_framework.py::test_connection_admitted_enforces_max_connections PASSED [ 31%]
+tests/test_decoy_framework.py::test_connection_released_decrements_and_floors_at_zero PASSED [ 32%]
+tests/test_decoy_framework.py::test_release_frees_capacity_for_new_admit PASSED [ 34%]
+tests/test_decoy_framework.py::test_run_with_session_limit_cancels_long_running_coro PASSED [ 36%]
+tests/test_decoy_portal.py::test_honey_account_login_is_tagged_but_response_is_generic PASSED [ 37%]
+tests/test_decoy_portal.py::test_non_honey_login_is_not_tagged_and_also_generic PASSED [ 39%]
+tests/test_decoy_portal.py::test_api_users_read_is_logged_as_event PASSED [ 40%]
+tests/test_decoy_tcp_catchall.py::test_http_looking_bytes_are_fingerprinted_and_connection_closed PASSED [ 42%]
+tests/test_decoy_tcp_catchall.py::test_unknown_binary_bytes_are_fingerprinted_unknown PASSED [ 44%]
+tests/test_events.py::test_payload_hash_is_deterministic_sha256 PASSED   [ 45%]
+tests/test_events.py::test_payload_hash_matches_hashlib_directly PASSED  [ 47%]
+tests/test_events.py::test_redact_payload_masks_long_hex_token PASSED    [ 49%]
+tests/test_events.py::test_redact_payload_masks_jwt_like_string PASSED   [ 50%]
+tests/test_events.py::test_redact_payload_truncates_long_payloads PASSED [ 52%]
+tests/test_events.py::test_redact_payload_handles_empty_and_none PASSED  [ 54%]
+tests/test_events.py::test_event_from_raw_payload_computes_hash_and_preview PASSED [ 55%]
+tests/test_events.py::test_event_defaults_are_sensible PASSED            [ 57%]
+tests/test_events.py::test_event_round_trips_through_json PASSED         [ 59%]
+tests/test_ingest.py::test_publish_and_consume_lands_exact_row_count PASSED [ 60%]
+tests/test_ingest.py::test_duplicate_delivery_is_idempotent PASSED       [ 62%]
+tests/test_ingest.py::test_failed_processing_lands_in_deadletter_and_is_acked PASSED [ 63%]
+tests/test_ingest.py::test_latency_histogram_records_observations PASSED [ 65%]
+tests/test_novelty.py::test_novelty_detector_flags_out_of_distribution_vector_but_not_in_distribution PASSED [ 67%]
+tests/test_novelty.py::test_novelty_detector_previously_unseen_requires_both_novel_and_unmatched PASSED [ 68%]
+tests/test_novelty.py::test_fit_requires_at_least_two_vectors PASSED     [ 70%]
+tests/test_novelty.py::test_score_before_fit_raises PASSED               [ 72%]
+tests/test_phase4_integration.py::test_phase4_pipelines_persist_real_rows PASSED [ 73%]
+tests/test_risk_scoring.py::test_critical_rule_match_with_high_novelty_lands_in_critical_band PASSED [ 75%]
+tests/test_risk_scoring.py::test_no_rule_matches_and_low_novelty_lands_in_low_band PASSED [ 77%]
+tests/test_risk_scoring.py::test_top_contributors_ranked_by_actual_weighted_contribution PASSED [ 78%]
+tests/test_risk_scoring.py::test_score_is_clamped_to_0_100_range PASSED  [ 80%]
+tests/test_rules.py::test_brute_force_positive_fires_on_5_failed_attempts_same_session PASSED [ 81%]
+tests/test_rules.py::test_brute_force_negative_does_not_fire_on_4_failed_attempts PASSED [ 83%]
+tests/test_rules.py::test_credential_stuffing_positive_fires_on_5_distinct_credential_pairs PASSED [ 85%]
+tests/test_rules.py::test_credential_stuffing_negative_does_not_fire_on_4_distinct_credential_pairs PASSED [ 86%]
+tests/test_rules.py::test_scanning_recon_positive_fires_on_10_distinct_targets PASSED [ 88%]
+tests/test_rules.py::test_scanning_recon_negative_does_not_fire_on_9_distinct_targets PASSED [ 90%]
+tests/test_rules.py::test_injection_positive_fires_on_union_select_payload PASSED [ 91%]
+tests/test_rules.py::test_injection_negative_does_not_fire_on_benign_payload PASSED [ 93%]
+tests/test_rules.py::test_abnormal_request_rate_positive_fires_on_20_events_in_10s PASSED [ 95%]
+tests/test_rules.py::test_abnormal_request_rate_negative_does_not_fire_on_19_events_in_10s PASSED [ 96%]
+tests/test_rules.py::test_honeytoken_interaction_positive_fires_when_honeytoken_used PASSED [ 98%]
+tests/test_rules.py::test_honeytoken_interaction_negative_does_not_fire_without_honeytoken PASSED [100%]
+
+=============================== warnings summary ===============================
+tests/test_clustering.py::test_cluster_campaigns_groups_two_separated_clusters_and_isolates_outlier
+tests/test_phase4_integration.py::test_phase4_pipelines_persist_real_rows
+  /home/mr1jk1/Documents/INTRAHACKATHON/.venv/lib/python3.12/site-packages/sklearn/cluster/_hdbscan/hdbscan.py:722: FutureWarning: The default value of `copy` will change from False to True in 1.10. Explicitly set a value for `copy` to silence this warning.
+    warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+======================== 61 passed, 2 warnings in 5.52s ========================
+```
+
+(The `FutureWarning` is sklearn's own upstream notice about a future
+default-value change in `HDBSCAN`'s internal `copy` parameter in sklearn
+1.10 — informational only, not a test failure, not addressed by pinning
+since it doesn't affect current behaviour.)
+
 ## Next
 
-**Phase 4: behaviour analysis, novelty, risk scoring**
+**Phase 5: simulators + evaluation harness**
 
-- Cross-session behaviour scoring comparing a session's feature vector
-  against historical sessions — PS03 item 5.
-- Novelty scoring (ML-based) refining/replacing the Phase 3
-  `abnormal_unknown` rule-engine fallback — PS03 item 6.
-- Risk scoring combining rule hits + behaviour/novelty signals into a
-  per-session score, persisted into `risk_scores` — PS03 item 7.
+- Attacker-behaviour simulator(s) driving realistic traffic through the
+  Phase 2 decoys (benign + known-attack patterns) so Phase 3/4's
+  classification/novelty/risk pipelines have real volume to run against.
+- Evaluation harness computing the PS03-required measurements (detection
+  rate, precision/recall/F1, false-positive rate, behavioural
+  classification accuracy, average detection latency, event capture
+  completeness, processing throughput) against the simulator's known
+  ground truth.
+- Phase 4's risk-scoring band thresholds and novelty threshold are
+  currently simple, undocumented-as-final defaults (see
+  `analysis/risk/config.yaml`) — this is where they'd get calibrated
+  against labelled simulator ground truth.
 
 ## Blocked
 

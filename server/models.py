@@ -50,6 +50,12 @@ class SessionRow(Base):
     service_set: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
     event_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     status: Mapped[str] = mapped_column(Text, nullable=False, default="open")
+    # Phase 4: reverse lookup to the CampaignRow this session was
+    # clustered into (see analysis/behaviour/clustering.py). NULL means
+    # either not yet clustered, or clustered as HDBSCAN noise (-1).
+    campaign_id: Mapped[str | None] = mapped_column(
+        String, nullable=True, index=True, default=None
+    )
 
 
 class ClassificationRow(Base):
@@ -64,6 +70,12 @@ class ClassificationRow(Base):
     rule_hits: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     model_version: Mapped[str] = mapped_column(Text, nullable=False, default="")
     created_ts_ns: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # Phase 4: ML novelty-detector output attached to this session's
+    # classification (see analysis/novelty/detector.py). Shape:
+    # {"anomaly_score": float, "is_novel": bool, "previously_unseen": bool,
+    #  "top_contributing_features": [str, ...], "scored_ts_ns": int}.
+    # Empty dict until a novelty pipeline run has scored this session.
+    novelty: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
 
 
 class RiskScoreRow(Base):

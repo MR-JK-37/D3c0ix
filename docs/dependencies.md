@@ -28,6 +28,23 @@ Note: `pytest-asyncio` is Apache-2.0, not MIT — called out explicitly since
 it's easy to assume it matches `pytest`'s MIT license. `asyncpg` is also
 Apache-2.0, not BSD/MIT like most of the SQLAlchemy stack.
 
+## Phase 4 dependency verification
+
+No new packages were added for Phase 4 (behaviour features, clustering,
+novelty detection, risk scoring) — `scikit-learn` and `numpy` were already
+installed from Phase 0/1. Verified in `.venv` before writing any Phase 4
+code:
+
+- `scikit-learn` `1.9.1`, `numpy` `2.5.5` (`.venv/bin/pip show scikit-learn
+  numpy`) — both well above the `sklearn.cluster.HDBSCAN` requirement of
+  `scikit-learn>=1.3`; no `pyproject.toml`/venv upgrade was needed.
+- `from sklearn.cluster import HDBSCAN` succeeds directly in `.venv`
+  (confirmed with a one-line import check) — used as-is in
+  `analysis/behaviour/clustering.py`, no substitute clusterer.
+- `sklearn.ensemble.IsolationForest` (used in `analysis/novelty/detector.py`)
+  and `pyyaml` (used to load `analysis/risk/config.yaml`) were already
+  present from earlier phases.
+
 Phase 1 note: `testcontainers` is installed and importable (verified via
 `pip show testcontainers`), but the actual Phase 1 test run used manually
 started Docker containers (`valkey/valkey:8` on 6379, `postgres:16` on

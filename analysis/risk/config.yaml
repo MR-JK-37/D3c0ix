@@ -1,0 +1,81 @@
+# Phase 4 risk-scoring configuration (PS03 item 7). Loaded once by
+# analysis/risk/scoring.py (module-level lru_cache — not re-parsed per
+# call in hot loops) rather than hardcoded in Python, so weights/
+# thresholds can be tuned without a code change.
+#
+# `risk_score()` combines six weighted contributions into a single
+# score in [0, 100]:
+#
+#   score = rule_severity_contribution
+#         + capability_breadth_contribution
+#         + repetition_contribution
+#         + novelty_contribution
+#         + honey_credential_contribution   (always 0 in P0 — see below)
+#         + reputation_contribution         (always 0 in P0 — see below)
+#
+# Each contribution is `weight * normalized_signal`, where
+# `normalized_signal` is in [0, 1] (so a contribution's max possible value
+# is its weight) except rule_severity, which maps directly via
+# `rule_severity_base_scores` (already on a 0-100-ish scale) multiplied
+# by `rule_severity_weight`.
+
+rule_severity:
+  # Base score per Phase-3 rule severity, before weighting. Deliberately
+  # coarse (10/30/60/90): these map the four severities Phase 3 already
+  # uses (analysis/rules/dsl.py::Severity) onto evenly-spread bands with
+  # headroom at the top for critical-severity dominance.
+  base_scores:
+    low: 10
+    medium: 30
+    high: 60
+    critical: 90
+  weight: 1.0
+
+capability_breadth:
+  # Distinct attack_categories/services touched contributes up to
+  # `weight` points, scaled linearly against `max_breadth` (beyond which
+  # the contribution is capped at `weight`, not scaled further).
+  weight: 15.0
+  max_breadth: 4
+
+repetition:
+  # event_count (Phase 4's SessionVector.event_count) scaled linearly
+  # against `max_events`, capped at `weight`.
+  weight: 10.0
+  max_events: 50
+
+novelty:
+  # NoveltyResult.anomaly_score scaled linearly against `max_anomaly_score`
+  # (observed IsolationForest anomaly scores in this project's P0 data
+  # range roughly 0.0-0.6; values are clamped to [0, max_anomaly_score]
+  # before scaling so an extreme outlier doesn't exceed `weight`).
+  weight: 20.0
+  max_anomaly_score: 0.6
+
+honey_credential_reuse:
+  # Always 0 in P0: there is no phishing browser / credential-harvesting
+  # component yet (that would be a later phase's honey_phone work per
+  # docs/architecture.md's "NOT YET IMPLEMENTED" list), so there is no
+  # signal source for "did the attacker reuse a planted credential
+  # elsewhere" beyond the honeytoken_interaction rule category already
+  # folded into rule_severity. Kept as an explicit, documented zero
+  # rather than silently omitted, so the weight slot exists for Phase 5+.
+  weight: 0.0
+
+reputation:
+  # Always 0 in P0: no external threat-intel/reputation feed is wired up
+  # (no API key, no IP reputation lookup implemented). Documented zero
+  # for the same reason as honey_credential_reuse above.
+  weight: 0.0
+
+bands:
+  # Score -> band thresholds. A score lands in the first band whose
+  # upper bound it is strictly below; `critical` catches everything
+  # >= its own lower bound. Chosen as even quartiles of the 0-100 range,
+  # which is the simplest defensible default given no labelled ground
+  # truth yet to calibrate against (Phase 5's evaluation harness is
+  # where that calibration would happen).
+  low_max: 25
+  medium_max: 50
+  high_max: 75
+  # critical: score >= high_max
