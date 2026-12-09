@@ -70,6 +70,23 @@ services:
       - backend
     restart: unless-stopped
 
+  browser_worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.browser
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      D3C0IX_EGRESS_MODE: ${D3C0IX_EGRESS_MODE:-offline}
+    depends_on:
+      redis:
+        condition: service_healthy
+    mem_limit: 1g
+    cpus: 1.0
+    networks:
+      - decoy_isolated
+      - edge
+    restart: unless-stopped
+
   api:
     build:
       context: .
@@ -79,9 +96,10 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-decoix}@postgres:5432/${POSTGRES_DB:-decoix}
       API_HOST: 0.0.0.0
       API_PORT: "8000"
+      PHISHING_WORKER_URL: http://browser_worker:8090
       CORS_ORIGINS: http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173
     ports:
-      - "127.0.0.1:8000:8000"
+      - "0.0.0.0:8000:8000"
     depends_on:
       migrate:
         condition: service_completed_successfully

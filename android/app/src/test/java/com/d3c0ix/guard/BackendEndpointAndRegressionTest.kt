@@ -1,5 +1,6 @@
 package com.d3c0ix.guard
 
+import com.d3c0ix.guard.network.ApiCallException
 import com.d3c0ix.guard.network.BackendEndpoint
 import com.d3c0ix.guard.network.BackendProfile
 import com.d3c0ix.guard.network.BackendValidationResult
@@ -69,6 +70,36 @@ class BackendEndpointAndRegressionTest {
 
         val unknownSite = OnDeviceTriageEngine.triageUrl("https://some-unknown-site.net/app")
         assertEquals(TriageVerdict.UNKNOWN_REVIEW, unknownSite.verdict)
+    }
+
+    @Test
+    fun htmlAndMalformedJsonResponsesAreRejectedWithTypedErrors() {
+        val client = DecoyApiClient("http://127.0.0.1:8000", BackendProfile.USB_ADB_REVERSE)
+
+        val htmlErr = runCatching {
+            client.parseJsonResponse(200, "text/html; charset=utf-8", "<!DOCTYPE html><html></html>", "links_submit")
+        }.exceptionOrNull() as ApiCallException
+        assertEquals("UNEXPECTED_CONTENT_TYPE", htmlErr.errorCategory)
+
+        val jsonErr = runCatching {
+            client.parseJsonResponse(200, "application/json", "{not-json", "links_submit")
+        }.exceptionOrNull() as ApiCallException
+        assertEquals("INVALID_JSON_RESPONSE", jsonErr.errorCategory)
+
+        val schemaErr = runCatching {
+            client.parseJsonResponse(200, "application/json", """{"ok":true}""", "links_submit", listOf("session_id"))
+        }.exceptionOrNull() as ApiCallException
+        assertEquals("INVALID_API_RESPONSE_SCHEMA", schemaErr.errorCategory)
+
+        val workerErr = runCatching {
+            client.parseJsonResponse(502, "text/plain", "bad gateway", "links_submit")
+        }.exceptionOrNull() as ApiCallException
+        assertEquals("BROWSER_WORKER_UNAVAILABLE", workerErr.errorCategory)
+
+        val ssrfErr = runCatching {
+            client.parseJsonResponse(403, "application/json", """{"detail":"Offline mode blocks external"}""", "links_submit")
+        }.exceptionOrNull() as ApiCallException
+        assertEquals("SSRF_POLICY_BLOCKED", ssrfErr.errorCategory)
     }
 }
 

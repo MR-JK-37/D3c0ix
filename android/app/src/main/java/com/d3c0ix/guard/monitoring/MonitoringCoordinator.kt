@@ -14,6 +14,7 @@ import com.d3c0ix.guard.monitoring.sensors.AppInventorySensor
 import com.d3c0ix.guard.monitoring.sensors.DeviceStateSensor
 import com.d3c0ix.guard.monitoring.sensors.NotificationSensorService
 import com.d3c0ix.guard.monitoring.sensors.UsageStatsSensor
+import com.d3c0ix.guard.monitoring.sync.TelemetrySyncWorker
 
 object MonitoringCoordinator {
     fun checkAllSensorHealth(context: Context): List<SensorHealthReport> {
@@ -60,18 +61,26 @@ object MonitoringCoordinator {
     }
 
     suspend fun runIncrementalPoll(context: Context, deviceId: String): Int {
-        val dao = MonitoringDatabase.getInstance(context).monitoringEventDao()
-        val events = mutableListOf<MonitoringEvent>()
-        events.addAll(AppInventorySensor.diffAndPersist(context, deviceId))
-        events.addAll(UsageStatsSensor.pollIncremental(context, deviceId))
-        events.add(DeviceStateSensor.sampleState(context, deviceId))
+        val prefs = context.getSharedPreferences("d3c0ix_prefs", Context.MODE_PRIVATE)
+        val cloudSync = prefs.getBoolean("cloud_sync_enabled", false)
+        val uploadStatus = if (cloudSync) "PENDING_SYNC" else "LOCAL_ONLY"
 
-        for (ev in events) {
+        val dao = MonitoringDatabase.getInstance(context).monitoringEventDao()
+        val rawEvents = mutableListOf<MonitoringEvent>()
+        rawEvents.addAll(AppInventorySensor.diffAndPersist(context, deviceId))
+        rawEvents.addAll(UsageStatsSensor.pollIncremental(context, deviceId))
+        rawEvents.add(DeviceStateSensor.sampleState(context, deviceId))
+
+        for (raw in rawEvents) {
+            val ev = raw.copy(uploadStatus = uploadStatus)
             dao.insert(MonitoringEventEntity.fromDomain(ev))
             LocalDetectionEngine.evaluateAndAlert(context, ev)
         }
         dao.pruneToBoundedQueue(2000)
-        return events.size
+        if (cloudSync && rawEvents.isNotEmpty()) {
+            TelemetrySyncWorker.enqueue(context)
+        }
+        return rawEvents.size
     }
 }
 

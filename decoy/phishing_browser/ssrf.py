@@ -97,3 +97,4 @@ def validate_destination(
             raise SsrfBlockedError(f"Blocked DNS resolution to non-public IP {resolved_ip} for {host}")
 
     return url
+

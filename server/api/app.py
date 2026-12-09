@@ -8,9 +8,10 @@ plus an SSE live event stream and enriched session listing for the dashboard.
 import asyncio
 import json
 import os
+import socket
 import time
 from collections.abc import AsyncIterator
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Query
@@ -83,6 +84,63 @@ def create_api_app(
     async def health(db: DbSession) -> dict[str, str]:
         await db.execute(select(1))
         return {"status": "ok"}
+
+    @app.get("/decoys/status")
+    async def decoys_status(db: DbSession) -> dict[str, Any]:
+        """Real health and event-count telemetry for all Cloud Decoy Twin services."""
+        svc_rows = (
+            await db.execute(
+                select(
+                    EventRow.service,
+                    func.count(EventRow.event_id),
+                    func.max(EventRow.ts_ns),
+                ).group_by(EventRow.service)
+            )
+        ).all()
+        stats_by_svc = {svc: (int(cnt), int(last_ts or 0)) for svc, cnt, last_ts in svc_rows}
+
+        targets = [
+            ("portal", os.environ.get("DECOY_PORTAL_HOST", "decoy_portal"), int(os.environ.get("PORTAL_PORT", "8080")), "HTTP login portal + fake REST API"),
+            ("adb", os.environ.get("DECOY_ADB_HOST", "decoy_adb"), int(os.environ.get("ADB_PORT", "5037")), "ADB-over-TCP protocol decoy"),
+            ("dns", os.environ.get("DECOY_DNS_HOST", "decoy_dns"), int(os.environ.get("DNS_PORT", "5353")), "Passive DNS sinkhole (UDP)"),
+            ("tcp_catchall", os.environ.get("DECOY_TCP_HOST", "decoy_tcp"), int(os.environ.get("TCP_CATCHALL_PORT", "9999")), "TCP protocol fingerprinter"),
+            ("phishing_browser", os.environ.get("DECOY_BROWSER_HOST", "browser_worker"), int(os.environ.get("BROWSER_WORKER_PORT", "8090")), "Isolated Playwright browser worker"),
+        ]
+
+        services: list[dict[str, Any]] = []
+        for svc_id, host, port, desc in targets:
+            cnt, last_ts = stats_by_svc.get(svc_id, (0, 0))
+            reachable = False
+            detail = "Not listening or not reachable from API host"
+            if svc_id == "dns":
+                # UDP port cannot be probed via TCP connect; report configured listener
+                reachable = False
+                detail = f"UDP listener configured on {host}:{port}"
+            else:
+                try:
+                    with socket.create_connection((host, port), timeout=0.4):
+                        reachable = True
+                        detail = f"TCP {host}:{port} reachable"
+                except OSError as exc:
+                    detail = f"{host}:{port} unreachable ({exc.__class__.__name__})"
+            services.append(
+                {
+                    "service": svc_id,
+                    "description": desc,
+                    "host": host,
+                    "port": port,
+                    "status": "ACTIVE" if reachable else "UNREACHABLE",
+                    "reachable": reachable,
+                    "events_processed": cnt,
+                    "last_event_ts_ns": last_ts,
+                    "detail": detail,
+                }
+            )
+
+        return {
+            "checked_at_ns": time.time_ns(),
+            "services": services,
+        }
 
     @app.get("/sessions", response_model=SessionListOut)
     async def list_sessions(

@@ -164,6 +164,42 @@ def create_p1_router(
             dynamic_result=sample.dynamic_result or {},
         )
 
+    @router.get("/browser-worker/health")
+    async def browser_worker_health() -> dict[str, Any]:
+        worker_url = os.environ.get("PHISHING_WORKER_URL", "").strip()
+        if not worker_url:
+            return {
+                "configured": False,
+                "reachable": False,
+                "status": "NOT_CONFIGURED",
+                "egress_mode": os.environ.get("D3C0IX_EGRESS_MODE", "offline"),
+            }
+        import httpx
+
+        try:
+            async with httpx.AsyncClient(timeout=3.0) as client:
+                resp = await client.get(f"{worker_url.rstrip('/')}/health")
+                if resp.status_code == 200:
+                    data = resp.json()
+                    return {
+                        "configured": True,
+                        "reachable": True,
+                        "status": "ACTIVE",
+                        "egress_mode": data.get("egress_mode", "unknown"),
+                    }
+                return {
+                    "configured": True,
+                    "reachable": False,
+                    "status": f"HTTP_{resp.status_code}",
+                }
+        except httpx.HTTPError as exc:
+            return {
+                "configured": True,
+                "reachable": False,
+                "status": "UNREACHABLE",
+                "detail": str(exc),
+            }
+
     @router.post("/links/submit", response_model=LinkSubmitResponse)
     async def submit_link(req: LinkSubmitRequest) -> LinkSubmitResponse:
         parsed = urlparse(req.url)

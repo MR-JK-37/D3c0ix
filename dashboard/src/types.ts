@@ -106,3 +106,20 @@ export interface DeviceItem {
   response_mode: string;
   registered_ts_ns: number;
 }
+
+export interface DecoyServiceStatus {
+  service: string;
+  description: string;
+  host: string;
+  port: number;
+  status: string;
+  reachable: boolean;
+  events_processed: number;
+  last_event_ts_ns: number;
+  detail: string;
+}
+
+export interface DecoysStatusResponse {
+  checked_at_ns: number;
+  services: DecoyServiceStatus[];
+}

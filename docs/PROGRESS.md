@@ -1238,3 +1238,24 @@ and closed immediately with zero bytes of response payload (confirmed by
   - `docker compose -f docker-compose.prod.yml config -q` -> exited `0`
   - `.venv/bin/ruff check shared server decoy analysis ml simulators evaluation tests` -> `All checks passed!`
   - `.venv/bin/mypy shared server decoy analysis ml evaluation` -> `Success: no issues found in 70 source files`
+
+
+## Urgent Stabilisation & Live Defence Release (`984cce8..HEAD`)
+
+- **Status**: `TESTED` (physical device verification `BLOCKED — DEVICE NOT CONNECTED`).
+- **P0 repairs**:
+  - `GuardViewModel.kt` / `BackendProfile.kt`: empty persisted `backend_url` no longer overrides valid profile defaults; central `BackendEndpoint.validate` using OkHttp `HttpUrl`.
+  - `DecoyApiClient.kt`: strict `Content-Type: application/json`, `JSONException`, and schema validation with typed errors (`UNEXPECTED_CONTENT_TYPE`, `INVALID_JSON_RESPONSE`, `INVALID_API_RESPONSE_SCHEMA`, `BROWSER_WORKER_UNAVAILABLE`, `SSRF_POLICY_BLOCKED`).
+  - `Dockerfile.browser` + `docker-compose.yml`: dedicated non-root `browser_worker` service; `decoy/phishing_browser/service.py` drops unconditional `--no-sandbox`; `GET /browser-worker/health` & `GET /decoys/status` added; Dashboard `Honeypot Operations` tab added.
+  - `.github/workflows/ci.yml`: added `postgres:16-alpine` + `valkey/valkey:8-alpine` service containers, `alembic upgrade head`, `mypy`, `pytest`, Dashboard, and Android Gradle CI jobs.
+- **P1–P3 live monitoring**:
+  - `MainActivity.kt`: sequential **Protection Setup Wizard** with `ON_RESUME` lifecycle auto-revalidation, separated **Device Live Logs** (with filters), **Scan History**, and **Cloud Decoy Twin** tabs.
+  - `LocalDetectionEngine.kt`: structured `ThreatIndicator` provenance store (`isTestFixture` separated).
+  - `TelemetrySyncWorker.kt`: durable `WorkManager` outbox syncing `PENDING_SYNC` batches to `POST /v1/devices/{device_id}/events/batch` with `UPLOADED` acknowledgement.
+- **Verified commands**:
+  - `.venv/bin/ruff check shared server decoy analysis ml simulators evaluation tests` -> `All checks passed!`
+  - `.venv/bin/mypy shared server decoy analysis ml evaluation` -> `Success: no issues found in 70 source files`
+  - `NO_PROXY=127.0.0.1,localhost .venv/bin/python -m pytest tests/ -q` -> `78 passed, 3 warnings in 22.73s`
+  - `docker compose config -q` -> exited `0`
+  - `cd dashboard && npm run lint && npm run build` -> `0 errors`, `vite build` in `5.71s`
+  - `cd android && JAVA_HOME=/usr/lib/jvm/java-17-openjdk GRADLE_USER_HOME=/tmp/gradle-home gradle testDebugUnitTest assembleDebug assembleRelease --no-daemon` -> `BUILD SUCCESSFUL` (13 unit tests passed), `app-debug.apk` = `9.6M`, `app-release-unsigned.apk` = `1.4M`.

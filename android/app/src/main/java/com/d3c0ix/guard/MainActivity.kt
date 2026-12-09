@@ -42,7 +42,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -50,6 +54,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.d3c0ix.guard.data.ScanHistoryEntity
 import com.d3c0ix.guard.monitoring.persistence.MonitoringEventEntity
@@ -115,6 +122,16 @@ fun GuardApp(
     viewModel: GuardViewModel,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshSensorHealth()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val apkPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
@@ -196,12 +213,12 @@ fun GuardApp(
                     onProfileSelect = viewModel::selectProfile,
                     onUrlChange = viewModel::updateUrlInput,
                     onBackendChange = viewModel::updateBackendUrl,
+                    onToggleCloudSync = { viewModel.setCloudSyncEnabled(!uiState.cloudSyncEnabled) },
                     onInspectUrl = { viewModel.triageUrl(uiState.urlInput) },
                     onPickApk = { apkPicker.launch(arrayOf("application/vnd.android.package-archive", "*/*")) },
                 )
                 GuardTab.SENSORS -> SensorsScreen(
                     uiState = uiState,
-                    monitoringEvents = monitoringEvents,
                     onAcceptDisclosure = viewModel::acceptMonitoringDisclosure,
                     onRequestNotifPerm = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -233,9 +250,14 @@ fun GuardApp(
                     onPollNow = viewModel::runSensorPollNow,
                     onRefreshHealth = viewModel::refreshSensorHealth,
                 )
-                GuardTab.FEED -> FeedScreen(
+                GuardTab.DEVICE_LOGS -> DeviceLiveLogsScreen(monitoringEvents = monitoringEvents)
+                GuardTab.SCAN_HISTORY -> FeedScreen(
                     items = history,
                     onSelect = viewModel::selectHistoryItem,
+                )
+                GuardTab.DECOY_TWIN -> DecoyTwinScreen(
+                    uiState = uiState,
+                    onRefreshDecoyStatus = viewModel::refreshDecoyTwinStatus,
                 )
                 GuardTab.DETAIL -> DetailScreen(
                     result = uiState.selectedResult,
@@ -244,7 +266,6 @@ fun GuardApp(
                     onRedirectLink = { url -> viewModel.sendLinkToDecoyTwin(url) },
                     onRequestConsentUpload = viewModel::requestApkConsentDialog,
                 )
-                GuardTab.LIVE_VIEW -> LiveViewScreen(uiState = uiState)
                 GuardTab.DIAGNOSTICS -> DiagnosticsScreen(
                     uiState = uiState,
                     onRunDiagnostics = viewModel::runDiagnostics,
@@ -278,6 +299,7 @@ private fun HomeScreen(
     onProfileSelect: (BackendProfile) -> Unit,
     onUrlChange: (String) -> Unit,
     onBackendChange: (String) -> Unit,
+    onToggleCloudSync: () -> Unit,
     onInspectUrl: () -> Unit,
     onPickApk: () -> Unit,
 ) {
@@ -326,6 +348,15 @@ private fun HomeScreen(
             OutlinedButton(onClick = onPickApk, enabled = !uiState.isBusy) {
                 Text("Scan Local APK")
             }
+        }
+        OutlinedButton(onClick = onToggleCloudSync) {
+            Text(
+                if (uiState.cloudSyncEnabled) {
+                    "Cloud Telemetry Sync: ON (Metadata Only)"
+                } else {
+                    "Cloud Telemetry Sync: OFF (Local Only)"
+                }
+            )
         }
     }
 }
@@ -410,25 +441,102 @@ private fun DetailScreen(
 }
 
 @Composable
-private fun LiveViewScreen(uiState: GuardUiState) {
+private fun DecoyTwinScreen(
+    uiState: GuardUiState,
+    onRefreshDecoyStatus: () -> Unit,
+) {
     val inspection = uiState.cloudLinkInspection
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (inspection == null) {
-            Text("No active Cloud Decoy Browser session.")
-            return
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Cloud Decoy Twin Services", fontWeight = FontWeight.Bold)
+                OutlinedButton(onClick = onRefreshDecoyStatus, enabled = !uiState.isBusy) {
+                    Text("Refresh")
+                }
+            }
         }
-        Text("Session: ${inspection.sessionId}", fontFamily = FontFamily.Monospace)
-        Text("Title: ${inspection.title} | Login form: ${inspection.loginFormDetected}")
-        Text("Honey credential used: ${inspection.honeyUsername ?: "none"}")
-        uiState.liveFrameBitmap?.let { bmp ->
-            Image(
-                bitmap = bmp.asImageBitmap(),
-                contentDescription = "Decoy Twin live browser frame",
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(420.dp)
-                    .background(Color.Black),
-            )
+        if (uiState.decoyServices.isEmpty()) {
+            item { Text("No decoy service status loaded yet. Verify backend connection in DIAGNOSTICS.") }
+        } else {
+            items(uiState.decoyServices) { svc ->
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text("${svc.service}: ${svc.status} (${svc.eventsProcessed} events)", fontWeight = FontWeight.SemiBold)
+                        Text(svc.description, style = MaterialTheme.typography.bodySmall)
+                        Text(svc.detail, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+        item {
+            Text("Isolated Browser Live View", fontWeight = FontWeight.Bold)
+        }
+        if (inspection == null) {
+            item { Text("No active Cloud Decoy Browser session.") }
+        } else {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Session: ${inspection.sessionId}", fontFamily = FontFamily.Monospace)
+                    Text("Title: ${inspection.title} | Login form: ${inspection.loginFormDetected}")
+                    Text("Honey credential used: ${inspection.honeyUsername ?: "none"}")
+                    uiState.liveFrameBitmap?.let { bmp ->
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "Decoy Twin live browser frame",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(420.dp)
+                                .background(Color.Black),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeviceLiveLogsScreen(monitoringEvents: List<MonitoringEventEntity>) {
+    var filter by remember { mutableStateOf("ALL") }
+    val filtered = remember(monitoringEvents, filter) {
+        when (filter) {
+            "APP" -> monitoringEvents.filter { it.eventType.startsWith("APP_INSTALLED") || it.eventType.startsWith("APP_UPDATED") || it.eventType.startsWith("APP_REMOVED") }
+            "USAGE" -> monitoringEvents.filter { it.eventType.startsWith("APP_USAGE") }
+            "DNS" -> monitoringEvents.filter { it.eventType.contains("DNS") || it.eventType.contains("VPN") }
+            "NOTIF" -> monitoringEvents.filter { it.eventType == "NOTIFICATION_SIGNAL" }
+            else -> monitoringEvents
+        }
+    }
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            Text("Device Live Logs (${filtered.size})", fontWeight = FontWeight.Bold)
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("ALL", "APP", "USAGE", "DNS", "NOTIF").forEach { tag ->
+                    OutlinedButton(onClick = { filter = tag }) {
+                        Text(if (filter == tag) "✓ $tag" else tag)
+                    }
+                }
+            }
+        }
+        if (filtered.isEmpty()) {
+            item { Text("No local device telemetry recorded for '$filter'.") }
+        } else {
+            items(filtered.take(100), key = { it.eventId }) { ev ->
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text("${ev.eventType} [${ev.sensorId}] • ${ev.uploadStatus}", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            listOfNotNull(ev.sourcePackage, ev.destinationHost, ev.destinationIp).joinToString(" -> "),
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        if (ev.sanitisedMetadata.isNotBlank()) {
+                            Text(ev.sanitisedMetadata, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -479,7 +587,6 @@ private fun PrivilegeAndLimitsScreen(
 @Composable
 private fun SensorsScreen(
     uiState: GuardUiState,
-    monitoringEvents: List<MonitoringEventEntity>,
     onAcceptDisclosure: () -> Unit,
     onRequestNotifPerm: () -> Unit,
     onOpenUsageSettings: () -> Unit,
@@ -492,13 +599,13 @@ private fun SensorsScreen(
 ) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            Text("Permission Onboarding & Sensor Health", fontWeight = FontWeight.Bold)
+            Text("D3c0ix Protection Setup Wizard & Sensor Health", fontWeight = FontWeight.Bold)
         }
         if (!uiState.disclosureAccepted) {
             item {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Monitoring Disclosure", fontWeight = FontWeight.Bold)
+                        Text("Step 1: Monitoring Disclosure", fontWeight = FontWeight.Bold)
                         Text("D3c0ix monitors only supported stock Android signals: app inventory, package changes, incremental usage transitions, optional metadata-only notifications, and local DNS queries via VPN (no TLS decryption).")
                         Text("Raw telemetry stays local by default; APKs require per-file consent.")
                         Button(onClick = onAcceptDisclosure) {
@@ -510,19 +617,19 @@ private fun SensorsScreen(
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(onClick = onRequestNotifPerm) { Text("1. Alerts Perm") }
-                OutlinedButton(onClick = onOpenUsageSettings) { Text("2. Usage Access") }
+                OutlinedButton(onClick = onRequestNotifPerm) { Text("Step 2: Alerts") }
+                OutlinedButton(onClick = onOpenUsageSettings) { Text("Step 3: Usage") }
             }
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Button(onClick = onStartVpn, enabled = uiState.disclosureAccepted) { Text("3. Start VPN DNS") }
+                Button(onClick = onStartVpn, enabled = uiState.disclosureAccepted) { Text("Step 4: Start VPN DNS") }
                 OutlinedButton(onClick = onStopVpn) { Text("Stop VPN") }
             }
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(onClick = onOpenNotifListenerSettings) { Text("4. Notif Listener") }
+                OutlinedButton(onClick = onOpenNotifListenerSettings) { Text("Step 5: Notif Listener") }
                 OutlinedButton(onClick = onToggleNotifSensor) {
                     Text(if (uiState.notificationsSensorEnabled) "Disable Notif Meta" else "Enable Notif Meta")
                 }
@@ -531,7 +638,7 @@ private fun SensorsScreen(
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Button(onClick = onPollNow, enabled = uiState.disclosureAccepted) { Text("Collect Telemetry Now") }
-                OutlinedButton(onClick = onRefreshHealth) { Text("Verify Sensors") }
+                OutlinedButton(onClick = onRefreshHealth) { Text("Re-Verify") }
             }
         }
         items(uiState.sensorHealth) { report ->
@@ -539,23 +646,6 @@ private fun SensorsScreen(
                 Column(modifier = Modifier.padding(10.dp)) {
                     Text("${report.displayName}: ${report.status}", fontWeight = FontWeight.SemiBold)
                     Text(report.detail, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
-        item {
-            Text("Recent Local Telemetry (${monitoringEvents.size})", fontWeight = FontWeight.Bold)
-        }
-        items(monitoringEvents.take(20), key = { it.eventId }) { ev ->
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(10.dp)) {
-                    Text("${ev.eventType} [${ev.sensorId}]", fontWeight = FontWeight.SemiBold)
-                    Text(
-                        listOfNotNull(ev.sourcePackage, ev.destinationHost, ev.destinationIp).joinToString(" -> "),
-                        fontFamily = FontFamily.Monospace,
-                    )
-                    if (ev.sanitisedMetadata.isNotBlank()) {
-                        Text(ev.sanitisedMetadata, style = MaterialTheme.typography.bodySmall)
-                    }
                 }
             }
         }

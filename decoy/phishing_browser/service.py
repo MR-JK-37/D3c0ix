@@ -102,16 +102,18 @@ class PhishingBrowserService(DecoyService):
         if self._running:
             return
         self._playwright = await async_playwright().start()
+        args = [
+            "--disable-dev-shm-usage",
+            "--disable-background-networking",
+            "--disable-default-apps",
+            "--disable-extensions",
+            "--disable-sync",
+        ]
+        if os.environ.get("D3C0IX_BROWSER_NO_SANDBOX") == "1":
+            args.append("--no-sandbox")
         launch_kwargs: dict[str, Any] = {
             "headless": True,
-            "args": [
-                "--no-sandbox",
-                "--disable-dev-shm-usage",
-                "--disable-background-networking",
-                "--disable-default-apps",
-                "--disable-extensions",
-                "--disable-sync",
-            ],
+            "args": args,
         }
         if self._executable_path:
             launch_kwargs["executable_path"] = self._executable_path

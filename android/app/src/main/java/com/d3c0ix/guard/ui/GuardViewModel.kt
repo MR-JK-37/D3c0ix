@@ -13,6 +13,7 @@ import com.d3c0ix.guard.monitoring.MonitoringCoordinator
 import com.d3c0ix.guard.monitoring.SensorHealthReport
 import com.d3c0ix.guard.monitoring.persistence.MonitoringDatabase
 import com.d3c0ix.guard.monitoring.persistence.MonitoringEventEntity
+import com.d3c0ix.guard.monitoring.sync.TelemetrySyncWorker
 import com.d3c0ix.guard.network.BackendEndpoint
 import com.d3c0ix.guard.network.BackendProfile
 import com.d3c0ix.guard.network.BackendValidationResult
@@ -39,12 +40,22 @@ import java.util.UUID
 enum class GuardTab {
     HOME,
     SENSORS,
-    FEED,
+    DEVICE_LOGS,
+    SCAN_HISTORY,
+    DECOY_TWIN,
     DETAIL,
-    LIVE_VIEW,
     DIAGNOSTICS,
     PRIVILEGE_AND_LIMITS,
 }
+
+data class DecoyServiceHealthItem(
+    val service: String,
+    val description: String,
+    val status: String,
+    val reachable: Boolean,
+    val eventsProcessed: Int,
+    val detail: String,
+)
 
 data class PendingApkConsent(
     val scanId: String,
@@ -74,6 +85,8 @@ data class GuardUiState(
     val sensorHealth: List<SensorHealthReport> = emptyList(),
     val disclosureAccepted: Boolean = false,
     val notificationsSensorEnabled: Boolean = false,
+    val cloudSyncEnabled: Boolean = false,
+    val decoyServices: List<DecoyServiceHealthItem> = emptyList(),
     val statusMessage: String = "Ready — Tier 0 offline-capable triage active (<300 ms).",
     val isBusy: Boolean = false,
 )
@@ -89,8 +102,17 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
                 ?: BackendProfile.USB_ADB_REVERSE.name
         )
     }.getOrDefault(BackendProfile.USB_ADB_REVERSE)
-    private val initialUrl = prefs.getString("backend_url", initialProfile.defaultUrl)
-        ?: initialProfile.defaultUrl
+    private val initialUrl = run {
+        val saved = prefs.getString("backend_url", "")?.trim().orEmpty()
+        if (saved.isNotEmpty() && BackendEndpoint.validate(saved, initialProfile) is BackendValidationResult.Valid) {
+            saved
+        } else if (initialProfile.defaultUrl.isNotEmpty()) {
+            prefs.edit().putString("backend_url", initialProfile.defaultUrl).apply()
+            initialProfile.defaultUrl
+        } else {
+            ""
+        }
+    }
 
     private val _state = MutableStateFlow(
         GuardUiState(
@@ -122,12 +144,71 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
         val reports = MonitoringCoordinator.checkAllSensorHealth(getApplication())
         val disc = prefs.getBoolean("disclosure_accepted", false)
         val notifOn = prefs.getBoolean("sensor_notifications_enabled", false)
+        val syncOn = prefs.getBoolean("cloud_sync_enabled", false)
         _state.update {
             it.copy(
                 sensorHealth = reports,
                 disclosureAccepted = disc,
                 notificationsSensorEnabled = notifOn,
+                cloudSyncEnabled = syncOn,
             )
+        }
+    }
+
+    fun setCloudSyncEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("cloud_sync_enabled", enabled).apply()
+        _state.update {
+            it.copy(
+                cloudSyncEnabled = enabled,
+                statusMessage = if (enabled) {
+                    "Cloud telemetry batch sync enabled (metadata only)."
+                } else {
+                    "Cloud telemetry sync disabled — all monitoring events stay local."
+                },
+            )
+        }
+        if (enabled) {
+            TelemetrySyncWorker.enqueue(getApplication())
+        }
+    }
+
+    fun refreshDecoyTwinStatus() {
+        val client = DecoyApiClient(_state.value.backendUrl, _state.value.backendProfile)
+        _state.update { it.copy(isBusy = true) }
+        viewModelScope.launch(crashGuard) {
+            runCatching { client.fetchDecoyTwinStatus() }
+                .onSuccess { json ->
+                    val arr = json.optJSONArray("services")
+                    val list = buildList {
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) {
+                                val obj = arr.getJSONObject(i)
+                                add(
+                                    DecoyServiceHealthItem(
+                                        service = obj.optString("service"),
+                                        description = obj.optString("description"),
+                                        status = obj.optString("status"),
+                                        reachable = obj.optBoolean("reachable", false),
+                                        eventsProcessed = obj.optInt("events_processed", 0),
+                                        detail = obj.optString("detail"),
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    _state.update {
+                        it.copy(
+                            isBusy = false,
+                            decoyServices = list,
+                            statusMessage = "Loaded ${list.size} Cloud Decoy Twin service statuses.",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(isBusy = false, statusMessage = "Decoy Twin status error: ${err.message}")
+                    }
+                }
         }
     }
 
@@ -162,6 +243,7 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectTab(tab: GuardTab) {
         if (tab == GuardTab.SENSORS) refreshSensorHealth()
+        if (tab == GuardTab.DECOY_TWIN) refreshDecoyTwinStatus()
         _state.update { it.copy(activeTab = tab) }
     }
 
@@ -298,7 +380,7 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
                             isBusy = false,
                             cloudLinkInspection = inspection,
                             liveFrameBitmap = bmp ?: it.liveFrameBitmap,
-                            activeTab = GuardTab.LIVE_VIEW,
+                            activeTab = GuardTab.DECOY_TWIN,
                             statusMessage = "Decoy Browser session ${inspection.sessionId.take(8)} active.",
                         )
                     }

@@ -1,0 +1,24 @@
+FROM python:3.12-slim
+
+WORKDIR /app
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+
+RUN useradd --create-home --shell /bin/bash browseruser
+
+COPY pyproject.toml README.md ./
+COPY shared ./shared
+COPY server ./server
+COPY decoy ./decoy
+
+RUN pip install --upgrade pip && \
+    pip install fastapi pydantic redis uvicorn httpx playwright && \
+    playwright install chromium --with-deps
+
+USER browseruser
+
+EXPOSE 8090
+CMD ["python", "-m", "decoy.phishing_browser.worker"]
+

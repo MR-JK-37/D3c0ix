@@ -12,6 +12,7 @@ import {
 import {
   API_BASE_URL,
   fetchCampaigns,
+  fetchDecoysStatus,
   fetchDevices,
   fetchEnrichedSessions,
   fetchPs03Metrics,
@@ -21,7 +22,7 @@ import {
 } from "./api";
 import type { EventItem } from "./types";
 
-type TabId = "overview" | "sessions" | "campaigns" | "devices" | "metrics";
+type TabId = "overview" | "honeypot" | "sessions" | "campaigns" | "devices" | "metrics";
 
 function severityBadgeClass(severity?: string): string {
   switch (severity) {
@@ -108,6 +109,11 @@ export default function App() {
     queryFn: fetchDevices,
   });
 
+  const decoysStatusQuery = useQuery({
+    queryKey: ["decoys-status"],
+    queryFn: fetchDecoysStatus,
+  });
+
   const sessionEventsQuery = useQuery({
     queryKey: ["session-events", selectedSessionId],
     queryFn: () => fetchSessionEvents(selectedSessionId!),
@@ -176,6 +182,12 @@ export default function App() {
             onClick={() => setTab("overview")}
           >
             <Activity size={15} /> Overview &amp; Feed
+          </button>
+          <button
+            className={`tab ${tab === "honeypot" ? "active" : ""}`}
+            onClick={() => setTab("honeypot")}
+          >
+            <ShieldAlert size={15} /> Honeypot Operations
           </button>
           <button
             className={`tab ${tab === "sessions" ? "active" : ""}`}
@@ -330,6 +342,57 @@ export default function App() {
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {tab === "honeypot" && (
+        <div className="panel">
+          <div className="panel-header">
+            <h3 className="panel-title">
+              Cloud Decoy Twin — Honeypot Operations
+            </h3>
+            <span className="muted mono">
+              {(decoysStatusQuery.data?.services ?? []).length} services
+            </span>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>Service</th>
+                <th>Description</th>
+                <th>Listener</th>
+                <th>Status</th>
+                <th>Events Processed</th>
+                <th>Last Event</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(decoysStatusQuery.data?.services ?? []).map((svc) => (
+                <tr key={svc.service}>
+                  <td>
+                    <strong>{svc.service}</strong>
+                  </td>
+                  <td>{svc.description}</td>
+                  <td className="mono">
+                    {svc.host}:{svc.port}
+                  </td>
+                  <td>
+                    <span
+                      className={
+                        svc.reachable
+                          ? "badge badge-low"
+                          : "badge badge-medium"
+                      }
+                    >
+                      {svc.status}
+                    </span>
+                  </td>
+                  <td className="mono">{svc.events_processed}</td>
+                  <td className="mono">{formatNs(svc.last_event_ts_ns)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
 
