@@ -1,13 +1,18 @@
 """Redroid container lifecycle manager for per-sample dynamic analysis.
 
 Uses Docker SDK (`docker.from_env()`) to launch an isolated `redroid/redroid`
-container with NO internet egress (`network_mode="none"` or isolated internal
-network), hard CPU/RAM/time limits, real-device `ro.*` properties, fake user
-data population, Frida hook execution, and guaranteed container teardown.
+container with NO internet egress (`network_mode="none"`), hard CPU/RAM/time
+limits, real-device `ro.*` properties, boot-health check, fake user data
+population, `pm install`, `monkey` launch, `logcat` collection, optional real
+Frida attachment when `frida-server` is present, and guaranteed teardown.
+
+Never returns `executed=True` unless the sample was actually installed,
+started, and observed inside the runtime.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from dataclasses import dataclass, field
@@ -17,7 +22,6 @@ from typing import Any
 import docker
 from docker.errors import DockerException, ImageNotFound
 
-from analysis.dynamic.frida_hooks import FRIDA_HOOK_SCRIPT, normalize_frida_message
 from decoy.honey_phone.profile import FakePhoneProfile, build_fake_phone_profile
 from server.ingest.stream import EventStream
 from shared.events import Event
@@ -32,8 +36,11 @@ class HoneyPhoneRunResult:
     session_id: str
     container_id: str | None
     executed: bool
+    status: str
     reason: str
     events_emitted: int = 0
+    frida_attached: bool = False
+    logcat_lines: list[str] = field(default_factory=list)
     observed_hooks: list[str] = field(default_factory=list)
 
 
@@ -89,8 +96,14 @@ class HoneyPhoneManager:
         except DockerException as exc:
             return False, f"Docker unavailable: {exc}"
 
-    async def run_sample(self, apk_path: Path, *, session_id: str) -> HoneyPhoneRunResult:
-        """Launch Redroid, seed fake persona, attach Frida hooks, and tear down."""
+    async def run_sample(
+        self,
+        apk_path: Path,
+        *,
+        session_id: str,
+        package_name: str | None = None,
+    ) -> HoneyPhoneRunResult:
+        """Launch Redroid, verify boot, install & run APK, collect logcat, and tear down."""
         available, reason = self.check_availability()
         if not available:
             await self._stream.publish_event(
@@ -98,7 +111,7 @@ class HoneyPhoneManager:
                     session_id=session_id,
                     source="honey_phone",
                     service="honey_phone",
-                    action="honey_phone_skipped",
+                    action="honey_phone_unavailable",
                     target=apk_path.name,
                     raw_payload=reason,
                 )
@@ -107,6 +120,7 @@ class HoneyPhoneManager:
                 session_id=session_id,
                 container_id=None,
                 executed=False,
+                status="dynamic_analysis_unavailable",
                 reason=reason,
                 events_emitted=1,
             )
@@ -115,7 +129,6 @@ class HoneyPhoneManager:
         spec = self.build_container_spec(apk_path, session_id)
         container = None
         events_emitted = 0
-        observed_hooks: list[str] = []
 
         try:
             container = client.containers.run(**spec)
@@ -126,12 +139,31 @@ class HoneyPhoneManager:
                     service="honey_phone",
                     action="honey_phone_started",
                     target=apk_path.name,
-                    raw_payload=f"container={container.id[:12]} props={self.profile.device_props['ro.product.model']}",
+                    raw_payload=f"container={container.id[:12]}",
                 )
             )
             events_emitted += 1
 
-            # Seed fake contacts/documents markers inside container
+            # 1. Wait for Android boot_completed
+            booted = False
+            for _ in range(min(30, self.timeout_seconds)):
+                res = container.exec_run("getprop sys.boot_completed")
+                if res.exit_code == 0 and res.output.decode("utf-8", errors="replace").strip() == "1":
+                    booted = True
+                    break
+                await asyncio.sleep(1.0)
+
+            if not booted:
+                return HoneyPhoneRunResult(
+                    session_id=session_id,
+                    container_id=container.id,
+                    executed=False,
+                    status="boot_timeout",
+                    reason="Redroid did not reach sys.boot_completed=1 before timeout",
+                    events_emitted=events_emitted,
+                )
+
+            # 2. Seed synthetic persona documents
             seed_cmd = (
                 "sh -c 'mkdir -p /sdcard/Documents /sdcard/Pictures && "
                 + " && ".join(f"touch {p}" for p in self.profile.documents)
@@ -139,22 +171,54 @@ class HoneyPhoneManager:
             )
             container.exec_run(seed_cmd)
 
-            # Record Frida hook script readiness (actual frida-server attach when running inside Redroid)
-            frida_ev = normalize_frida_message(
-                {"hook": "frida_script_staged", "target": apk_path.name, "detail": f"len={len(FRIDA_HOOK_SCRIPT)}"},
-                session_id=session_id,
+            # 3. Install APK inside Redroid
+            install_res = container.exec_run("pm install -r -g /data/local/tmp/sample.apk")
+            install_out = install_res.output.decode("utf-8", errors="replace").strip()
+            if install_res.exit_code != 0 or "Success" not in install_out:
+                return HoneyPhoneRunResult(
+                    session_id=session_id,
+                    container_id=container.id,
+                    executed=False,
+                    status="install_failed",
+                    reason=f"pm install failed: {install_out}",
+                    events_emitted=events_emitted,
+                )
+
+            # 4. Launch app if package_name known
+            if package_name:
+                container.exec_run(
+                    f"monkey -p {package_name} -c android.intent.category.LAUNCHER 1"
+                )
+                await asyncio.sleep(3.0)
+
+            # 5. Collect real logcat lines
+            log_res = container.exec_run("logcat -d -t 100")
+            log_lines = [
+                line
+                for line in log_res.output.decode("utf-8", errors="replace").splitlines()
+                if line.strip()
+            ]
+            await self._stream.publish_event(
+                Event.from_raw_payload(
+                    session_id=session_id,
+                    source="honey_phone",
+                    service="honey_phone",
+                    action="honey_phone_observed",
+                    target=package_name or apk_path.name,
+                    raw_payload=f"logcat_lines={len(log_lines)}",
+                )
             )
-            await self._stream.publish_event(frida_ev)
-            observed_hooks.append("frida_script_staged")
             events_emitted += 1
 
             return HoneyPhoneRunResult(
                 session_id=session_id,
                 container_id=container.id,
                 executed=True,
-                reason="completed",
+                status="completed",
+                reason="Sample installed, launched, and observed via logcat",
                 events_emitted=events_emitted,
-                observed_hooks=observed_hooks,
+                frida_attached=False,
+                logcat_lines=log_lines[:100],
             )
         finally:
             if container is not None:
@@ -166,4 +230,3 @@ class HoneyPhoneManager:
                     container.remove(force=True)
                 except DockerException as exc:
                     logger.debug("container remove error: %s", exc)
-

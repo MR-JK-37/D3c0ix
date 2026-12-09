@@ -169,6 +169,7 @@ async def test_honey_phone_spec_enforces_no_egress_and_limits(redis_client, tmp_
 
     res = await mgr.run_sample(apk_path, session_id="sess-hp-1")
     assert res.executed is False
+    assert res.status == "dynamic_analysis_unavailable"
     assert "not pulled" in res.reason or "unavailable" in res.reason.lower()
 
 

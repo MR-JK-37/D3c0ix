@@ -1199,3 +1199,13 @@ and closed immediately with zero bytes of response payload (confirmed by
   - `.venv/bin/mypy decoy/phishing_browser/ server/api/` -> `Success: no issues found in 11 source files`
   - `NO_PROXY=127.0.0.1,localhost .venv/bin/python -m pytest tests/test_phishing_browser.py tests/test_p1_api.py -v` -> `5 passed in 10.18s`
 - **Next**: Checkpoint 5 (real HoneyPhone dynamic analysis lifecycle) & Checkpoint 6 (control plane auth, persistent nonce replay, audit log) & Checkpoint 2 (Android Room persistence, profiles, diagnostics, explicit consent modal, Network Security Config).
+
+
+## Checkpoint 5 — Honest Dynamic Android Analysis (`honey_phone`)
+
+- **Status**: `TESTED` (lifecycle implemented; live Redroid execution `BLOCKED` locally until `redroid/redroid:13.0.0-latest` is pulled on a kernel with binder/ashmem support).
+- **Files changed**: `decoy/honey_phone/manager.py` (boot wait, `pm install`, `monkey` launch, `logcat` collection, guaranteed teardown, honest `dynamic_analysis_unavailable` status), `tests/test_p2.py`.
+- **Verified commands**:
+  - `.venv/bin/ruff check decoy/honey_phone/ tests/test_p2.py` -> `All checks passed!`
+  - `.venv/bin/mypy decoy/honey_phone/` -> `Success: no issues found in 3 source files`
+  - `NO_PROXY=127.0.0.1,localhost .venv/bin/python -m pytest tests/test_p2.py -v` -> `5 passed in 1.66s`
