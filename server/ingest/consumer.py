@@ -57,19 +57,22 @@ async def process_event(session_factory: async_sessionmaker[AsyncSession], event
             existing.service_set = service_set
             existing.event_count = existing.event_count + 1
 
+        def _pg_clean(val: str) -> str:
+            return val.replace("\x00", "")
+
         stmt = (
             pg_insert(EventRow)
             .values(
                 event_id=event.event_id,
                 schema_version=event.schema_version,
                 ts_ns=event.ts_ns,
-                session_id=event.session_id,
-                source=event.source,
-                service=event.service,
-                action=event.action,
-                target=event.target,
+                session_id=_pg_clean(event.session_id),
+                source=_pg_clean(event.source),
+                service=_pg_clean(event.service),
+                action=_pg_clean(event.action),
+                target=_pg_clean(event.target),
                 payload_hash=event.payload_hash,
-                payload_preview=event.payload_preview,
+                payload_preview=_pg_clean(event.payload_preview),
                 features=event.features,
                 labels=event.labels,
                 ingest_latency_ms=event.ingest_latency_ms,
@@ -150,3 +153,23 @@ class IngestConsumer:
                     await self.stream.dead_letter(event, str(exc))
                 finally:
                     await self.stream.ack(self.group, [entry_id])
+
+
+async def _run_main() -> None:
+    import os
+    from server.database import get_session_factory
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    stream = EventStream(redis_url=os.environ.get("REDIS_URL"))
+    consumer = IngestConsumer(stream=stream, session_factory=get_session_factory())
+    logger.info("Starting D3c0ix ingest consumer (group=%s)", consumer.group)
+    try:
+        await consumer.run_forever()
+    finally:
+        await stream.close()
+
+
+if __name__ == "__main__":
+    import asyncio
+
+    asyncio.run(_run_main())

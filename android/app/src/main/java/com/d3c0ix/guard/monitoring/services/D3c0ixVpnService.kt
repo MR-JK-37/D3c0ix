@@ -56,12 +56,12 @@ data class VpnStatusSnapshot(
 )
 
 /**
- * User-consented local VPN DNS monitor & IOC blocker.
+ * User-consented local Virtual-DNS VPN monitor & IOC blocker (Mode A: DNS-only).
  *
- * Routes ONLY the configured DNS resolver IPs (IPv4 1.1.1.1/32 and IPv6
- * 2606:4700:4700::1111/128) through the TUN interface so DNS queries can
- * be inspected locally and forwarded over a `protect()`ed UDP socket without
- * touching TCP/HTTPS/QUIC traffic or decrypting TLS.
+ * Configures virtual DNS resolvers (`10.215.173.2` IPv4, `fd00:d3c0:1::2` IPv6)
+ * and routes ONLY those virtual resolver IPs into the TUN interface. Normal
+ * TCP, HTTPS, QUIC, and public resolver traffic never enter the TUN interface,
+ * preventing accidental blackholing of device connectivity.
  */
 class D3c0ixVpnService : VpnService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -72,6 +72,9 @@ class D3c0ixVpnService : VpnService() {
     @Volatile
     private var hasUnderlyingNetwork: Boolean = true
 
+    @Volatile
+    private var activeUnderlyingNetwork: Network? = null
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             stopVpn(finalState = VpnState.STOPPED, reason = "Stopped by user")
@@ -80,8 +83,8 @@ class D3c0ixVpnService : VpnService() {
         if (tunInterface != null && tunJob?.isActive == true) {
             return START_STICKY
         }
-        updateSnapshot(VpnState.STARTING, "Starting local DNS monitor")
-        startForegroundNotification("Starting local DNS monitor...")
+        updateSnapshot(VpnState.STARTING, "Starting virtual-DNS local monitor")
+        startForegroundNotification("Starting DNS-only monitor...")
         registerNetworkCallback()
         establishVpn()
         return START_STICKY
@@ -103,7 +106,7 @@ class D3c0ixVpnService : VpnService() {
         )
         val notif = NotificationCompat.Builder(this, AlertManager.VPN_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_lock)
-            .setContentTitle("D3c0ix Local DNS Monitor")
+            .setContentTitle("D3c0ix Virtual-DNS Monitor")
             .setContentText(contentText)
             .setContentIntent(openIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop VPN", stopIntent)
@@ -115,22 +118,32 @@ class D3c0ixVpnService : VpnService() {
     private fun registerNetworkCallback() {
         if (networkCallback != null) return
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val activeNet = cm.activeNetwork
+        if (activeNet != null && cm.getNetworkCapabilities(activeNet)
+                ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) == true
+        ) {
+            activeUnderlyingNetwork = activeNet
+        }
         val req = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                activeUnderlyingNetwork = network
                 hasUnderlyingNetwork = true
                 if (_status.value.state == VpnState.NETWORK_UNAVAILABLE && tunInterface != null) {
                     updateSnapshot(VpnState.ACTIVE, "Underlying network restored")
-                    startForegroundNotification("Inspecting DNS metadata locally (no TLS decryption)")
+                    startForegroundNotification("DNS-only mode (no TLS MITM)")
                 }
             }
 
             override fun onLost(network: Network) {
-                hasUnderlyingNetwork = false
-                if (tunInterface != null) {
+                if (activeUnderlyingNetwork == network) {
+                    activeUnderlyingNetwork = null
+                }
+                hasUnderlyingNetwork = activeUnderlyingNetwork != null
+                if (!hasUnderlyingNetwork && tunInterface != null) {
                     updateSnapshot(VpnState.NETWORK_UNAVAILABLE, "Waiting for Wi-Fi or cellular connectivity")
                     startForegroundNotification("Network unavailable — waiting for connectivity")
                 }
@@ -150,16 +163,16 @@ class D3c0ixVpnService : VpnService() {
     }
 
     private fun establishVpn() {
-        updateSnapshot(VpnState.ESTABLISHING, "Establishing DNS-only TUN interface")
+        updateSnapshot(VpnState.ESTABLISHING, "Establishing virtual-DNS TUN interface")
         val builder = Builder()
-            .setSession("D3c0ix Guard DNS Monitor")
+            .setSession("D3c0ix Virtual-DNS Monitor")
             .setMtu(1500)
-            .addAddress("10.215.173.1", 32)
-            .addAddress("fd00:d3c0:1::1", 128)
-            .addDnsServer(UPSTREAM_DNS_V4)
-            .addDnsServer(UPSTREAM_DNS_V6)
-            .addRoute(UPSTREAM_DNS_V4, 32)
-            .addRoute(UPSTREAM_DNS_V6, 128)
+            .addAddress(LOCAL_TUN_V4, 32)
+            .addAddress(LOCAL_TUN_V6, 128)
+            .addDnsServer(VIRTUAL_DNS_V4)
+            .addDnsServer(VIRTUAL_DNS_V6)
+            .addRoute(VIRTUAL_DNS_V4, 32)
+            .addRoute(VIRTUAL_DNS_V6, 128)
         runCatching { builder.addDisallowedApplication(packageName) }
 
         val pfd = runCatching { builder.establish() }.getOrNull()
@@ -169,8 +182,8 @@ class D3c0ixVpnService : VpnService() {
             return
         }
         tunInterface = pfd
-        updateSnapshot(VpnState.ACTIVE, "DNS-only TUN active (IPv4 + IPv6, no TLS MITM)")
-        startForegroundNotification("Inspecting DNS metadata locally (no TLS decryption)")
+        updateSnapshot(VpnState.ACTIVE, "Virtual-DNS TUN active (10.215.173.2 / fd00:d3c0:1::2)")
+        startForegroundNotification("DNS-only mode (no TLS MITM)")
 
         tunJob = scope.launch { runTunLoop(pfd) }
     }
@@ -200,7 +213,7 @@ class D3c0ixVpnService : VpnService() {
                 deviceId = deviceId,
                 eventType = if (blocked) MonitoringEventType.VPN_CONNECTION_BLOCKED else MonitoringEventType.DNS_QUERY,
                 sensorId = "vpn_dns_monitor",
-                collectionMethod = "VpnService.TUN",
+                collectionMethod = "VpnService.VirtualDNS",
                 coverageScope = "dns_metadata_no_tls_mitm",
                 destinationHost = qname,
                 destinationIp = meta.dstIp,
@@ -217,8 +230,7 @@ class D3c0ixVpnService : VpnService() {
                 replyDns = IpPacketParser.buildDnsErrorReply(dnsPayload, rcode = 3)
                 incrementCounters(blocked = true, failed = false)
             } else {
-                val upstreamIp = if (meta.ipVersion == 6) UPSTREAM_DNS_V6 else UPSTREAM_DNS_V4
-                val upstreamReply = forwardDnsUdpWithRetry(dnsPayload, upstreamIp)
+                val upstreamReply = forwardDnsUdpWithFallback(dnsPayload, meta.ipVersion)
                 if (upstreamReply != null) {
                     replyDns = upstreamReply
                     incrementCounters(blocked = false, failed = false)
@@ -261,15 +273,23 @@ class D3c0ixVpnService : VpnService() {
         }
     }
 
-    private fun forwardDnsUdpWithRetry(queryPayload: ByteArray, upstreamIp: String): ByteArray? {
+    private fun forwardDnsUdpWithFallback(queryPayload: ByteArray, ipVersion: Int): ByteArray? {
         if (!hasUnderlyingNetwork) return null
-        repeat(2) { attempt ->
+        val targets = if (ipVersion == 6) {
+            UPSTREAM_RESOLVERS_V6 + UPSTREAM_RESOLVERS_V4
+        } else {
+            UPSTREAM_RESOLVERS_V4
+        }
+        for (upstreamIp in targets) {
             val result = runCatching {
                 DatagramSocket().use { sock ->
                     if (!protect(sock)) {
                         throw IllegalStateException("VpnService.protect() failed")
                     }
-                    sock.soTimeout = if (attempt == 0) 2000 else 3000
+                    activeUnderlyingNetwork?.let { net ->
+                        runCatching { net.bindSocket(sock) }
+                    }
+                    sock.soTimeout = 2000
                     val addr = InetAddress.getByName(upstreamIp)
                     sock.send(DatagramPacket(queryPayload, queryPayload.size, addr, 53))
                     val respBuf = ByteArray(1500)
@@ -294,13 +314,13 @@ class D3c0ixVpnService : VpnService() {
         }
         val nextDetail = when (nextState) {
             VpnState.DEGRADED -> "Upstream DNS forwarding failed $nextFailures times consecutively"
-            VpnState.ACTIVE -> "DNS-only TUN active (${cur.queriesProcessed + 1} queries)"
+            VpnState.ACTIVE -> "Virtual-DNS TUN active (${cur.queriesProcessed + 1} queries)"
             else -> cur.detail
         }
         if (nextState != cur.state && nextState == VpnState.DEGRADED) {
             startForegroundNotification("DEGRADED: Upstream DNS unreachable ($nextFailures failures)")
         } else if (nextState != cur.state && nextState == VpnState.ACTIVE) {
-            startForegroundNotification("Inspecting DNS metadata locally (no TLS decryption)")
+            startForegroundNotification("DNS-only mode (no TLS MITM)")
         }
         _status.value = cur.copy(
             state = nextState,
@@ -341,8 +361,12 @@ class D3c0ixVpnService : VpnService() {
     companion object {
         const val ACTION_STOP = "com.d3c0ix.guard.STOP_VPN"
         private const val VPN_NOTIF_ID = 3011
-        private const val UPSTREAM_DNS_V4 = "1.1.1.1"
-        private const val UPSTREAM_DNS_V6 = "2606:4700:4700::1111"
+        private const val LOCAL_TUN_V4 = "10.215.173.1"
+        private const val VIRTUAL_DNS_V4 = "10.215.173.2"
+        private const val LOCAL_TUN_V6 = "fd00:d3c0:1::1"
+        private const val VIRTUAL_DNS_V6 = "fd00:d3c0:1::2"
+        private val UPSTREAM_RESOLVERS_V4 = listOf("1.1.1.1", "8.8.8.8", "10.0.2.3")
+        private val UPSTREAM_RESOLVERS_V6 = listOf("2606:4700:4700::1111", "2001:4860:4860::8888")
         private const val DEGRADED_FAILURE_THRESHOLD = 3
 
         private val _status = MutableStateFlow(VpnStatusSnapshot())

@@ -120,16 +120,48 @@ def create_api_app(
                         b"\x05probe\x05local\x00\x00\x01\x00\x01"
                     )
                     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp_sock:
-                        udp_sock.settimeout(0.4)
+                        udp_sock.settimeout(0.5)
                         udp_sock.sendto(probe_pkt, (host, port))
-                        udp_sock.recvfrom(512)
-                    reachable = True
-                    detail = f"UDP {host}:{port} responded to DNS probe"
+                        resp, _ = udp_sock.recvfrom(512)
+                    reachable = len(resp) >= 12 and resp[:2] == b"\x12\x34"
+                    detail = f"UDP DNS {host}:{port} replied ({len(resp)} bytes)"
                 except OSError as exc:
                     detail = f"UDP {host}:{port} unreachable ({exc.__class__.__name__})"
+            elif svc_id == "adb":
+                # Probe the ADB decoy with a real CNXN handshake frame
+                try:
+                    payload = b"host::d3c0ix-probe\x00"
+                    cnxn_hdr = (
+                        b"CNXN"
+                        + (0x01000000).to_bytes(4, "little")
+                        + (4096).to_bytes(4, "little")
+                        + len(payload).to_bytes(4, "little")
+                        + (sum(payload) & 0xFFFFFFFF).to_bytes(4, "little")
+                        + (0x4E584E43 ^ 0xFFFFFFFF).to_bytes(4, "little")
+                    )
+                    with socket.create_connection((host, port), timeout=0.6) as s:
+                        s.settimeout(0.6)
+                        s.sendall(cnxn_hdr + payload)
+                        banner = s.recv(64)
+                    reachable = banner.startswith(b"CNXN")
+                    detail = f"ADB CNXN handshake {'verified' if reachable else 'unexpected banner'} on {host}:{port}"
+                except OSError as exc:
+                    detail = f"ADB {host}:{port} unreachable ({exc.__class__.__name__})"
+            elif svc_id in ("portal", "phishing_browser"):
+                try:
+                    path = "/" if svc_id == "portal" else "/health"
+                    req_bytes = f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n".encode("ascii")
+                    with socket.create_connection((host, port), timeout=0.6) as s:
+                        s.settimeout(0.6)
+                        s.sendall(req_bytes)
+                        head = s.recv(128).decode("ascii", errors="replace")
+                    reachable = "200 OK" in head
+                    detail = f"HTTP {path} on {host}:{port} -> {head.splitlines()[0] if head else 'empty'}"
+                except OSError as exc:
+                    detail = f"HTTP {host}:{port} unreachable ({exc.__class__.__name__})"
             else:
                 try:
-                    with socket.create_connection((host, port), timeout=0.4):
+                    with socket.create_connection((host, port), timeout=0.5):
                         reachable = True
                         detail = f"TCP {host}:{port} reachable"
                 except OSError as exc:

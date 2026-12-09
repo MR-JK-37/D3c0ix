@@ -11,11 +11,30 @@ import os
 
 import uvicorn
 from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
 
 from decoy.phishing_browser.service import PhishingBrowserService
 from decoy.phishing_browser.ssrf import SsrfBlockedError
-from server.api.p1_routes import LinkSubmitRequest, LinkSubmitResponse
 from server.ingest.stream import EventStream
+
+
+class LinkSubmitRequest(BaseModel):
+    url: str = Field(min_length=4, max_length=2048)
+    source: str = Field(default="android-guard", max_length=128)
+    auto_submit_honey_creds: bool = False
+
+
+class LinkSubmitResponse(BaseModel):
+    session_id: str
+    url: str
+    final_url: str
+    title: str
+    login_form_detected: bool
+    redirect_chain: list[str]
+    scripts: list[str]
+    exfil_targets: list[str]
+    honey_username: str | None = None
+    last_frame_b64: str | None = None
 
 
 def create_browser_worker_app(
@@ -31,17 +50,30 @@ def create_browser_worker_app(
     @app.post("/inspect", response_model=LinkSubmitResponse)
     async def inspect(req: LinkSubmitRequest) -> LinkSubmitResponse:
         import uuid
+        import redis.asyncio as aioredis
 
         sid = str(uuid.uuid4())
+        redis_url = os.environ.get("REDIS_URL", "redis://redis:6379/0")
+        pub_client = aioredis.from_url(redis_url)
+
+        async def _publish_frame(session_id: str, frame_b64: str) -> None:
+            try:
+                await pub_client.publish(f"phishing:frames:{session_id}", frame_b64)
+            except Exception:
+                pass
+
         try:
             res = await svc.inspect_url(
                 req.url,
                 session_id=sid,
                 source=req.source,
+                frame_callback=_publish_frame,
                 auto_submit_honey_creds=req.auto_submit_honey_creds,
             )
         except SsrfBlockedError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
+        finally:
+            await pub_client.aclose()
         return LinkSubmitResponse(
             session_id=res.session_id,
             url=res.url,

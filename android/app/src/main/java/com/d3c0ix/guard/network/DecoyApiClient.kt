@@ -61,6 +61,11 @@ class DecoyApiClient(
     private val http = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
+        .apply {
+            if (profile != BackendProfile.PRODUCTION_HTTPS) {
+                proxy(java.net.Proxy.NO_PROXY)
+            }
+        }
         .build()
 
     private fun requireEndpoint(): BackendEndpoint {

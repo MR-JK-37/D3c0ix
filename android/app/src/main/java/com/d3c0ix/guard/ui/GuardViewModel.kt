@@ -10,9 +10,13 @@ import androidx.lifecycle.viewModelScope
 import com.d3c0ix.guard.data.GuardDatabase
 import com.d3c0ix.guard.data.ScanHistoryEntity
 import com.d3c0ix.guard.monitoring.MonitoringCoordinator
+import com.d3c0ix.guard.monitoring.MonitoringEvent
+import com.d3c0ix.guard.monitoring.MonitoringEventType
 import com.d3c0ix.guard.monitoring.SensorHealthReport
+import com.d3c0ix.guard.monitoring.alerts.AlertManager
 import com.d3c0ix.guard.monitoring.persistence.MonitoringDatabase
 import com.d3c0ix.guard.monitoring.persistence.MonitoringEventEntity
+import com.d3c0ix.guard.monitoring.sync.PeriodicMonitoringWorker
 import com.d3c0ix.guard.monitoring.sync.TelemetrySyncWorker
 import com.d3c0ix.guard.network.BackendEndpoint
 import com.d3c0ix.guard.network.BackendProfile
@@ -214,11 +218,32 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
 
     fun acceptMonitoringDisclosure() {
         prefs.edit().putBoolean("disclosure_accepted", true).apply()
+        PeriodicMonitoringWorker.schedule(getApplication())
         _state.update {
             it.copy(
                 disclosureAccepted = true,
-                statusMessage = "Monitoring disclosure accepted. Enable desired sensors below.",
+                statusMessage = "Monitoring disclosure accepted. Running initial sensor baseline...",
             )
+        }
+        runSensorPollNow()
+    }
+
+    fun sendTestNotification() {
+        val (ok, detail) = AlertManager.sendTestNotification(getApplication())
+        val deviceId = prefs.getString("device_id", "local-android") ?: "local-android"
+        viewModelScope.launch(crashGuard) {
+            val ev = MonitoringEvent(
+                deviceId = deviceId,
+                eventType = MonitoringEventType.SECURITY_ALERT,
+                sensorId = "self_test_notification",
+                collectionMethod = "AlertManager.sendTestNotification",
+                coverageScope = "SELF_TEST",
+                sanitisedMetadata = "delivered=$ok;$detail",
+                riskSignals = "SELF_TEST",
+            )
+            monitoringDao.insert(MonitoringEventEntity.fromDomain(ev))
+            refreshSensorHealth()
+            _state.update { it.copy(statusMessage = detail) }
         }
     }
 

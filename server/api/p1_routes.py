@@ -412,13 +412,32 @@ def create_p1_router(
 
     @router.websocket("/ws/phishing/{session_id}")
     async def ws_phishing_stream(websocket: WebSocket, session_id: str) -> None:
+        import redis.asyncio as aioredis
+
         await hub.subscribe(session_id, websocket)
+        redis_url = os.environ.get("REDIS_URL", "redis://redis:6379/0")
+        sub_client = aioredis.from_url(redis_url)
+        pubsub = sub_client.pubsub()
+        await pubsub.subscribe(f"phishing:frames:{session_id}")
+
+        async def _relay_redis() -> None:
+            async for msg in pubsub.listen():
+                if msg.get("type") == "message":
+                    raw = msg.get("data")
+                    data = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+                    await websocket.send_json({"type": "frame", "session_id": session_id, "data": data})
+
+        relay_task = asyncio.create_task(_relay_redis())
         try:
             while True:
                 await websocket.receive_text()
-        except WebSocketDisconnect:
-            hub.unsubscribe(session_id, websocket)
-        except asyncio.CancelledError:
+        except (WebSocketDisconnect, asyncio.CancelledError):
+            pass
+        finally:
+            relay_task.cancel()
+            await pubsub.unsubscribe(f"phishing:frames:{session_id}")
+            await pubsub.aclose()
+            await sub_client.aclose()
             hub.unsubscribe(session_id, websocket)
 
     return router

@@ -130,7 +130,7 @@ services:
       PORTAL_HOST: 0.0.0.0
       PORTAL_PORT: "8080"
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${PORTAL_HOST_PORT:-18080}:8080"
     depends_on:
       redis:
         condition: service_healthy
@@ -182,7 +182,7 @@ services:
       DNS_HOST: 0.0.0.0
       DNS_PORT: "5353"
     ports:
-      - "127.0.0.1:5353:5353/udp"
+      - "127.0.0.1:${DNS_HOST_PORT:-15353}:5353/udp"
     depends_on:
       redis:
         condition: service_healthy

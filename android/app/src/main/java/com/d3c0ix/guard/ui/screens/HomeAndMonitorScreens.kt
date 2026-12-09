@@ -600,6 +600,7 @@ fun MonitorScreen(
     onToggleNotificationSensor: (Boolean) -> Unit,
     onPollNow: () -> Unit,
     onVerifySensors: () -> Unit,
+    onSendTestNotification: () -> Unit = {},
 ) {
     val activeCount = state.sensorHealth.count { it.status == SensorHealthStatus.ACTIVE }
     val networkLogs = remember(monitoringEvents) {
@@ -677,10 +678,15 @@ fun MonitorScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     D3PrimaryButton(
-                        text = "Collect Telemetry Now",
+                        text = "Collect Telemetry",
                         icon = Icons.Rounded.Refresh,
                         onClick = onPollNow,
                         modifier = Modifier.weight(1f),
+                    )
+                    D3SecondaryButton(
+                        text = "Test Alert",
+                        icon = Icons.Rounded.Notifications,
+                        onClick = onSendTestNotification,
                     )
                     D3SecondaryButton(
                         text = "Verify",

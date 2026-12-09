@@ -4,9 +4,13 @@ WORKDIR /app
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
+    PIP_NO_CACHE_DIR=1 \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
-RUN useradd --create-home --shell /bin/bash browseruser
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends libatomic1 ca-certificates && \
+    rm -rf /var/lib/apt/lists/* && \
+    useradd --create-home --shell /bin/bash browseruser
 
 COPY pyproject.toml README.md ./
 COPY shared ./shared
@@ -15,10 +19,10 @@ COPY decoy ./decoy
 
 RUN pip install --upgrade pip && \
     pip install fastapi pydantic redis uvicorn httpx playwright && \
-    playwright install chromium --with-deps
+    playwright install chromium --with-deps && \
+    chmod -R a+rX /ms-playwright
 
 USER browseruser
 
 EXPOSE 8090
 CMD ["python", "-m", "decoy.phishing_browser.worker"]
-
